@@ -7,6 +7,7 @@ import java.util.List;
  * {@code EventEntity}; nothing here is fetched anew.
  */
 public record EnrichmentInput(
+        String id,
         String title,
         String leadText,
         String description,

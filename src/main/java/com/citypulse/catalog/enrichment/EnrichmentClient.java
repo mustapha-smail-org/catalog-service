@@ -1,12 +1,13 @@
 package com.citypulse.catalog.enrichment;
 
+import java.util.List;
+
 /**
- * Produces enrichment for one event. The real implementation (Spring AI, Track
- * B4) calls an LLM; tests use a deterministic fake. Implementations may throw to
- * signal a transient failure — the worker retries and, failing that, leaves the
- * event unenriched for a later cycle.
+ * Asks the model to enrich a batch of events in one call and returns its raw
+ * text; {@link EnrichmentValidator#parseBatch} turns it into results. Tests use
+ * a fake. Implementations may throw to signal a transient failure.
  */
 public interface EnrichmentClient {
 
-    EnrichmentResult enrich(EnrichmentInput input);
+    String enrichBatch(List<EnrichmentInput> inputs);
 }

@@ -4,10 +4,12 @@ import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
+import java.util.List;
+
 /**
- * Real enrichment client: sends the frozen system prompt plus the per-event
- * user message to the configured chat model (GPT-5.6 Luna via the Spring AI
- * OpenAI starter) and maps the structured JSON reply onto {@link EnrichmentResult}.
+ * Real enrichment client: sends the frozen system prompt plus the batch user
+ * message to the configured chat model (Spring AI OpenAI starter, pointed at
+ * any OpenAI-compatible endpoint) and returns the raw reply for validation.
  *
  * <p>Wires only when {@code app.enrichment.enabled=true}; a deploy that turns
  * enrichment on must also set {@code spring.ai.model.chat=openai} and
@@ -27,11 +29,11 @@ public class SpringAiEnrichmentClient implements EnrichmentClient {
     }
 
     @Override
-    public EnrichmentResult enrich(EnrichmentInput input) {
+    public String enrichBatch(List<EnrichmentInput> inputs) {
         return chatClient.prompt()
                 .system(prompts.systemPrompt())
-                .user(prompts.userMessage(input))
+                .user(prompts.userMessage(inputs))
                 .call()
-                .entity(EnrichmentResult.class);
+                .content();
     }
 }

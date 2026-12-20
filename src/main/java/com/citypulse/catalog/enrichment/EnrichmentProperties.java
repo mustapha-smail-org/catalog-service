@@ -7,7 +7,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *
  * @param enabled       master switch — the worker and scheduler only wire when true
  * @param dryRun        run + validate but never persist (cost/observability check)
- * @param batchSize     max events picked per cycle
+ * @param batchSize     events per cycle, all sent in one model call
  * @param maxRetries    in-cycle retries on a transient client failure
  * @param promptVersion current prompt version; a bump re-enriches everything
  * @param model         recorded as {@code enrichment_model} on each row
@@ -24,7 +24,7 @@ public record EnrichmentProperties(
 
     public EnrichmentProperties {
         if (batchSize <= 0) {
-            batchSize = 50;
+            batchSize = 10;
         }
         if (maxRetries < 0) {
             maxRetries = 2;

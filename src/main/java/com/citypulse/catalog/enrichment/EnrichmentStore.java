@@ -4,12 +4,17 @@ import com.citypulse.catalog.entity.EventEntity;
 import com.citypulse.catalog.entity.EventEnrichmentEntity;
 import com.citypulse.catalog.repository.EventEnrichmentRepository;
 import com.citypulse.catalog.repository.EventRepository;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * All database access for enrichment, kept in short transactions on a separate
@@ -25,15 +30,18 @@ public class EnrichmentStore {
     private final EventRepository eventRepository;
     private final EventEnrichmentRepository enrichmentRepository;
     private final EnrichmentProperties properties;
+    private final JdbcTemplate jdbc;
     private final Clock clock;
 
     public EnrichmentStore(EventRepository eventRepository,
                            EventEnrichmentRepository enrichmentRepository,
                            EnrichmentProperties properties,
+                           JdbcTemplate jdbc,
                            Clock clock) {
         this.eventRepository = eventRepository;
         this.enrichmentRepository = enrichmentRepository;
         this.properties = properties;
+        this.jdbc = jdbc;
         this.clock = clock;
     }
 
@@ -79,8 +87,30 @@ public class EnrichmentStore {
         event.setRankScore(rankScore);
     }
 
+    /**
+     * Stamps every attempted event with now; failures +1 for failed ones, reset
+     * to 0 on success. Events deleted meanwhile are skipped (FK guard).
+     */
+    @Transactional
+    public void recordAttempts(Set<String> succeeded, Set<String> failed) {
+        OffsetDateTime now = OffsetDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
+        List<Object[]> rows = new ArrayList<>();
+        succeeded.forEach(id -> rows.add(new Object[]{id, now, 0, id}));
+        failed.forEach(id -> rows.add(new Object[]{id, now, 1, id}));
+        jdbc.batchUpdate("""
+                INSERT INTO ops.event_enrichment_attempts (event_id, last_attempt_at, failures)
+                SELECT CAST(? AS varchar), CAST(? AS timestamptz), CAST(? AS int)
+                WHERE EXISTS (SELECT 1 FROM events WHERE id = ?)
+                ON CONFLICT (event_id) DO UPDATE SET
+                    last_attempt_at = EXCLUDED.last_attempt_at,
+                    failures = CASE WHEN EXCLUDED.failures = 0 THEN 0
+                                    ELSE ops.event_enrichment_attempts.failures + 1 END
+                """, rows);
+    }
+
     private EnrichmentInput toInput(EventEntity event) {
         return new EnrichmentInput(
+                event.getId(),
                 event.getTitle(),
                 event.getLeadText(),
                 event.getDescription(),

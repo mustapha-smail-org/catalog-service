@@ -8,20 +8,26 @@ import org.springframework.stereotype.Service;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
- * The enrichment worker: picks events whose enrichment is missing or stale,
- * asks the {@link EnrichmentClient} for a result, validates it, and hands it to
- * {@link EnrichmentStore} to persist. Isolated from the Kafka consumer and the
+ * The enrichment worker: picks a batch of events whose enrichment is missing or
+ * stale, enriches them in one {@link EnrichmentClient} call, keeps the valid
+ * items and hands them to {@link EnrichmentStore}; every sent event is recorded
+ * as an attempt (invalid or missing items count as failures). Isolated from the Kafka consumer and the
  * REST path (Track B locked decision); only wires when {@code app.enrichment.enabled}.
  *
  * <p>The model call sits between two short store transactions and is never
  * itself transactional, so no DB connection is held during the (slow) call.
  *
  * <p>Failure ladder (enrichment is additive — it never blocks serving):
- * transient client errors are retried in-cycle then the event is left for the
- * next cycle; invalid output is held back; both leave the event unenriched.
+ * transient client errors are retried in-cycle then the whole batch counts as
+ * failed; invalid output is held back; both back the event off for 24 h.
  */
 @Slf4j
 @Service
@@ -55,59 +61,56 @@ public class EventEnrichmentService {
                 properties.promptVersion(), now, now.minus(Duration.ofHours(24)),
                 properties.batchSize());
 
-        int enriched = 0;
-        int skipped = 0;
-        int failed = 0;
+        List<EnrichmentInput> inputs = ids.stream()
+                .map(store::loadInput)
+                .flatMap(Optional::stream)
+                .toList();
+        if (inputs.isEmpty()) {
+            return report(new EnrichmentBatchReport(ids.size(), 0, 0, 0));
+        }
+        Set<String> sent = inputs.stream().map(EnrichmentInput::id).collect(Collectors.toSet());
 
-        for (String id : ids) {
-            EnrichmentInput input = store.loadInput(id).orElse(null);
-            if (input == null) {
-                continue;
+        String raw;
+        try {
+            raw = callWithRetry(inputs);
+        } catch (RuntimeException exception) {
+            log.warn("Enrichment call failed for {} events after retries: {}",
+                    sent.size(), exception.toString());
+            if (!properties.dryRun()) {
+                store.recordAttempts(Set.of(), sent);
             }
-
-            EnrichmentResult result;
-            try {
-                result = callWithRetry(id, input);
-            } catch (RuntimeException exception) {
-                failed++;
-                log.warn("Enrichment failed for {} after retries: {}",
-                        id, exception.toString());
-                continue;
-            }
-
-            List<String> errors = validator.validate(result);
-            if (!errors.isEmpty()) {
-                skipped++;
-                log.warn("Discarding invalid enrichment for {}: {}", id, errors);
-                continue;
-            }
-
-            if (properties.dryRun()) {
-                enriched++;
-                log.info("[dry-run] would enrich {}", id);
-                continue;
-            }
-
-            store.save(id, result);
-            enriched++;
+            return report(new EnrichmentBatchReport(ids.size(), 0, 0, sent.size()));
         }
 
-        EnrichmentBatchReport report =
-                new EnrichmentBatchReport(ids.size(), enriched, skipped, failed);
+        Map<String, EnrichmentResult> valid = validator.parseBatch(raw, sent);
+        Set<String> rejected = new HashSet<>(sent);
+        rejected.removeAll(valid.keySet());
+
+        if (properties.dryRun()) {
+            log.info("[dry-run] would enrich {}", valid.keySet());
+        } else {
+            valid.forEach(store::save);
+            store.recordAttempts(valid.keySet(), rejected);
+        }
+
+        return report(new EnrichmentBatchReport(ids.size(), valid.size(), rejected.size(), 0));
+    }
+
+    private EnrichmentBatchReport report(EnrichmentBatchReport report) {
         log.info("Enrichment cycle: {}", report);
         return report;
     }
 
-    private EnrichmentResult callWithRetry(String eventId, EnrichmentInput input) {
+    private String callWithRetry(List<EnrichmentInput> inputs) {
         RuntimeException last = null;
 
         for (int attempt = 0; attempt <= properties.maxRetries(); attempt++) {
             try {
-                return client.enrich(input);
+                return client.enrichBatch(inputs);
             } catch (RuntimeException exception) {
                 last = exception;
-                log.debug("Enrichment attempt {} for {} failed: {}",
-                        attempt, eventId, exception.toString());
+                log.debug("Enrichment batch attempt {} failed: {}",
+                        attempt, exception.toString());
             }
         }
 
