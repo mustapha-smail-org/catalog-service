@@ -89,6 +89,10 @@ public class EventQueryService {
     }
 
     private DateRange resolveDateRange(EventSearchRequest request) {
+        if (request.date() == null && request.period() == null) {
+            return dateRangeResolver.upcoming();
+        }
+
         return request.date() != null
                 ? dateRangeResolver.resolveDate(request.date())
                 : dateRangeResolver.resolve(request.period());

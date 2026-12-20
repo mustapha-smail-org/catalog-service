@@ -16,6 +16,13 @@ public class DateRangeResolver {
 
     private final Clock clock;
 
+    /** Default window when no filter is given: from today's start (ended events drop out). */
+    public DateRange upcoming() {
+        ZonedDateTime today = ZonedDateTime.now(clock).toLocalDate().atStartOfDay(clock.getZone());
+
+        return new DateRange(today.toInstant(), today.plusYears(5).toInstant());
+    }
+
     public DateRange resolveDate(LocalDate date) {
         if (date == null) {
             return null;

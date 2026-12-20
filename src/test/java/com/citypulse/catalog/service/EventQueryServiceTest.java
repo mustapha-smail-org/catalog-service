@@ -23,6 +23,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import java.time.Clock;
+import java.time.ZoneId;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -40,8 +45,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @SpringBootTest
+@org.springframework.context.annotation.Import(EventQueryServiceTest.FixedClockConfig.class)
 @Testcontainers(disabledWithoutDocker = true)
 class EventQueryServiceTest {
+
+    // Fixed "today" (Paris): 2026-08-13, before every fixture date below.
+    @TestConfiguration
+    static class FixedClockConfig {
+        @Bean
+        @Primary
+        Clock fixedClock() {
+            return Clock.fixed(Instant.parse("2026-08-13T08:00:00Z"), ZoneId.of("Europe/Paris"));
+        }
+    }
 
     @Container
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:17-alpine")
@@ -79,8 +95,12 @@ class EventQueryServiceTest {
         registry.add("spring.datasource.password", POSTGRES::getPassword);
     }
 
+    @Autowired
+    private org.springframework.cache.CacheManager cacheManager;
+
     @BeforeEach
     void cleanDatabase() {
+        cacheManager.getCacheNames().forEach(n -> cacheManager.getCache(n).clear());
         eventRepository.deleteAll();
     }
 
@@ -351,6 +371,51 @@ class EventQueryServiceTest {
         return eventQueryService.findEvents(new EventSearchRequest(
                 null, null, null, null, null, null, null, null,
                 com.citypulse.catalog.dto.request.EventSort.RELEVANCE, limit, cursor, null));
+    }
+
+    private CursorPageResponse<EventSummaryResponse> findAllNoFilter() {
+        return eventQueryService.findEvents(
+                new EventSearchRequest(null, null, null, null, null, null, null, null, null, 50, null, null));
+    }
+
+    private EventEntity endingAt(String id, Instant start, Instant end) {
+        EventEntity event = filterableEvent(id, id, start, "75001", Set.of("Concerts"));
+        event.setEndDate(end);
+        return event;
+    }
+
+    @Test
+    void excludesEventEndedYesterday() {
+        eventRepository.saveAndFlush(endingAt("ended", Instant.parse("2026-08-10T10:00:00Z"), Instant.parse("2026-08-12T20:00:00Z")));
+
+        assertThat(findAllNoFilter().items()).isEmpty();
+    }
+
+    @Test
+    void includesEventEndingTonight() {
+        eventRepository.saveAndFlush(endingAt("tonight", Instant.parse("2026-08-13T10:00:00Z"), Instant.parse("2026-08-13T21:59:00Z")));
+
+        assertThat(idsOf(findAllNoFilter())).containsExactly("tonight");
+    }
+
+    @Test
+    void includesLongRunningOngoingEvent() {
+        eventRepository.saveAndFlush(endingAt("ongoing", Instant.parse("2019-01-01T10:00:00Z"), Instant.parse("2027-01-01T10:00:00Z")));
+
+        assertThat(idsOf(findAllNoFilter())).containsExactly("ongoing");
+    }
+
+    @Test
+    void facetsIgnoreEndedEvents() {
+        eventRepository.saveAndFlush(endingAt("live", Instant.parse("2026-09-01T10:00:00Z"), Instant.parse("2026-09-01T12:00:00Z")));
+        EventEntity ended = endingAt("old", Instant.parse("2026-08-01T10:00:00Z"), Instant.parse("2026-08-02T12:00:00Z"));
+        ended.replaceCategories(Set.of("Expositions"));
+        eventRepository.saveAndFlush(ended);
+
+        EventFacetsResponse facets = eventQueryService.findFacets(
+                new EventSearchRequest(null, null, null, null, null, null, null, null, null, null, null, null));
+
+        assertThat(facets.categories()).containsExactly(new FacetCountResponse("Concerts", 1L));
     }
 
     private List<String> idsOf(CursorPageResponse<EventSummaryResponse> page) {
