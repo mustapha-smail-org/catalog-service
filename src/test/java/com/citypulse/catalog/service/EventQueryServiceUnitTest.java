@@ -22,8 +22,10 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.data.domain.PageImpl;
-import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.repository.query.FluentQuery;
+import org.mockito.Mockito;
+import java.util.function.Function;
 import org.springframework.data.jpa.domain.Specification;
 
 import java.time.Instant;
@@ -34,6 +36,7 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -71,8 +74,7 @@ class EventQueryServiceUnitTest {
         EventSummaryResponse firstResponse = mock(EventSummaryResponse.class);
         EventSummaryResponse secondResponse = mock(EventSummaryResponse.class);
 
-        when(repository.findAll(any(Specification.class), any(Pageable.class)))
-                .thenReturn(new PageImpl<>(List.of(first, second, lookahead)));
+        doReturn(List.of(first, second, lookahead)).when(repository).findBy(any(Specification.class), any());
         when(mapper.toSummary(first)).thenReturn(firstResponse);
         when(mapper.toSummary(second)).thenReturn(secondResponse);
         when(cursorCodec.encode(any())).thenReturn("next-cursor");
@@ -83,10 +85,14 @@ class EventQueryServiceUnitTest {
         assertThat(result.hasNext()).isTrue();
         assertThat(result.nextCursor()).isEqualTo("next-cursor");
 
-        ArgumentCaptor<Pageable> pageable = ArgumentCaptor.forClass(Pageable.class);
-        verify(repository).findAll(any(Specification.class), pageable.capture());
-        assertThat(pageable.getValue().getPageSize()).isEqualTo(3);
-        assertThat(pageable.getValue().getSort().getOrderFor("startDate")).isNotNull();
+        ArgumentCaptor<Function<FluentQuery.FetchableFluentQuery<EventEntity>, List<EventEntity>>> query = ArgumentCaptor.forClass(Function.class);
+        verify(repository).findBy(any(Specification.class), query.capture());
+        FluentQuery.FetchableFluentQuery<EventEntity> fluent = mock(org.springframework.data.jpa.repository.JpaSpecificationExecutor.SpecificationFluentQuery.class, Mockito.RETURNS_SELF);
+        ArgumentCaptor<Sort> sort = ArgumentCaptor.forClass(Sort.class);
+        query.getValue().apply(fluent);
+        verify(fluent).sortBy(sort.capture());
+        verify(fluent).limit(3);
+        assertThat(sort.getValue().getOrderFor("startDate")).isNotNull();
         verify(cursorCodec).decode("cursor");
     }
 
@@ -98,8 +104,7 @@ class EventQueryServiceUnitTest {
         EventEntity event = event("event-1", "2026-08-20T18:00:00Z");
         EventMapMarkerResponse marker = mock(EventMapMarkerResponse.class);
 
-        when(repository.findAll(any(Specification.class), any(Pageable.class)))
-                .thenReturn(new PageImpl<>(List.of(event)));
+        doReturn(List.of(event)).when(repository).findBy(any(Specification.class), any());
         when(mapper.toMapMarker(event)).thenReturn(marker);
 
         var result = service.findMapEvents(request);
@@ -151,8 +156,7 @@ class EventQueryServiceUnitTest {
         EventSearchRequest request = new EventSearchRequest(
                 PeriodFilter.THIS_WEEK, date, null, null, null, null, null, null, null, 10, null
         , null);
-        when(repository.findAll(any(Specification.class), any(Pageable.class)))
-                .thenReturn(new PageImpl<>(List.of()));
+        doReturn(List.of()).when(repository).findBy(any(Specification.class), any());
 
         service.findEvents(request);
 
@@ -165,8 +169,7 @@ class EventQueryServiceUnitTest {
         EventSearchRequest request = new EventSearchRequest(
                 PeriodFilter.THIS_WEEK, null, null, null, null, null, null, null, null, 10, null
         , null);
-        when(repository.findAll(any(Specification.class), any(Pageable.class)))
-                .thenReturn(new PageImpl<>(List.of()));
+        doReturn(List.of()).when(repository).findBy(any(Specification.class), any());
 
         service.findEvents(request);
 

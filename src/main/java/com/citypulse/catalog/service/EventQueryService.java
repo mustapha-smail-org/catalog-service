@@ -21,7 +21,6 @@ import com.citypulse.catalog.utils.EventCursorCodec;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.cache.annotation.Cacheable;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
@@ -41,13 +40,13 @@ public class EventQueryService {
     private final DateRangeResolver dateRangeResolver;
     private final EventCursorCodec cursorCodec;
 
-    @Cacheable(CachingConfig.EVENTS)
+    @Cacheable(value = CachingConfig.EVENTS, keyGenerator = CachingConfig.DAY_KEY)
     public CursorPageResponse<EventSummaryResponse> findEvents(EventSearchRequest request) {
         log.info("Searching for events: {}", request);
         return query(request, false, mapper::toSummary);
     }
 
-    @Cacheable(CachingConfig.EVENTS_MAP)
+    @Cacheable(value = CachingConfig.EVENTS_MAP, keyGenerator = CachingConfig.DAY_KEY)
     public CursorPageResponse<EventMapMarkerResponse> findMapEvents(EventSearchRequest request) {
         log.info("Searching for map events: {}", request);
         return query(request, true, mapper::toMapMarker);
@@ -71,7 +70,7 @@ public class EventQueryService {
         return eventRepository.findDistinctCategories();
     }
 
-    @Cacheable(CachingConfig.FACETS)
+    @Cacheable(value = CachingConfig.FACETS, keyGenerator = CachingConfig.DAY_KEY)
     public EventFacetsResponse findFacets(EventSearchRequest request) {
         log.info("Searching for facets: {}", request);
 
@@ -112,9 +111,10 @@ public class EventQueryService {
             specification = specification.and(EventSpecification.hasCoordinates());
         }
 
-        PageRequest pageRequest = PageRequest.of(0, limit + 1, sortFor(sort));
+        Sort order = sortFor(sort);
 
-        List<EventEntity> content = eventRepository.findAll(specification, pageRequest).getContent();
+        // findBy skips the COUNT query that a Page would run.
+        List<EventEntity> content = eventRepository.findBy(specification, q -> q.sortBy(order).limit(limit + 1).all());
 
         boolean hasNext = content.size() > limit;
 
