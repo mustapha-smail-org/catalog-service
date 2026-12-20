@@ -71,4 +71,16 @@ class JobRunRecorderTest {
         assertThat(deleted).isEqualTo(1);
         assertThat(repository.count()).isEqualTo(1);
     }
+
+    @Test
+    void sumsEnrichmentCallsSince() {
+        Instant now = Instant.now();
+        recorder.record("ENRICHMENT", now.minusSeconds(7200), now, "SUCCESS", Map.of("llm_calls", 40), null);
+        recorder.record("ENRICHMENT", now.minusSeconds(60), now, "PARTIAL", Map.of("llm_calls", 2), null);
+        recorder.record("ENRICHMENT", now.minusSeconds(30), now, "SUCCESS", Map.of(), null);
+        recorder.record("INGESTION", now.minusSeconds(60), now, "SUCCESS", Map.of("llm_calls", 99), null);
+
+        assertThat(repository.enrichmentCallsSince(now.minusSeconds(3600))).isEqualTo(2L);
+        assertThat(repository.enrichmentCallsSince(now.plusSeconds(1))).isZero();
+    }
 }

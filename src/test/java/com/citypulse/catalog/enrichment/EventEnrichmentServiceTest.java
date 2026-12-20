@@ -1,6 +1,7 @@
 package com.citypulse.catalog.enrichment;
 
 import com.citypulse.catalog.repository.EventRepository;
+import com.openai.errors.RateLimitException;
 import org.junit.jupiter.api.Test;
 
 import java.time.Clock;
@@ -42,7 +43,7 @@ class EventEnrichmentServiceTest {
 
     private EventEnrichmentService service(boolean dryRun) {
         EnrichmentProperties props =
-                new EnrichmentProperties(true, dryRun, 10, 2, 1, "test-model");
+                new EnrichmentProperties(true, dryRun, 10, 1, "test-model", 400, null);
         return new EventEnrichmentService(eventRepository, store, client, validator, props,
                 Clock.fixed(NOW, ZoneOffset.UTC));
     }
@@ -66,7 +67,7 @@ class EventEnrichmentServiceTest {
 
         EnrichmentBatchReport report = service(false).enrichPending();
 
-        assertThat(report).isEqualTo(new EnrichmentBatchReport(10, 8, 2, 0));
+        assertThat(report).isEqualTo(new EnrichmentBatchReport(10, 8, 2, 0, null));
         verify(client, times(1)).enrichBatch(anyList());
         verify(store, times(8)).save(any(), any(EnrichmentResult.class));
         verify(store, never()).save(eq("e9"), any());
@@ -75,17 +76,28 @@ class EventEnrichmentServiceTest {
     }
 
     @Test
-    void retriesTransientFailuresThenRecordsEveryEventAsFailed() {
+    void noAttemptsRecordedOnCallFailure() {
         select(2);
-        when(client.enrichBatch(anyList())).thenThrow(new RuntimeException("boom"));
+        RuntimeException timeout = new RuntimeException("timeout");
+        when(client.enrichBatch(anyList())).thenThrow(timeout);
 
         EnrichmentBatchReport report = service(false).enrichPending();
 
-        assertThat(report).isEqualTo(new EnrichmentBatchReport(2, 0, 0, 2));
-        // maxRetries=2 -> 3 attempts total
-        verify(client, times(3)).enrichBatch(anyList());
+        assertThat(report).isEqualTo(new EnrichmentBatchReport(2, 0, 0, 2, timeout));
         verify(store, never()).save(any(), any());
-        verify(store).recordAttempts(Set.of(), Set.of("e1", "e2"));
+        verify(store, never()).recordAttempts(any(), any());
+    }
+
+    @Test
+    void noRetryOn429() {
+        select(2);
+        RateLimitException tooMany = EnrichmentSchedulerTest.rateLimit("per minute");
+        when(client.enrichBatch(anyList())).thenThrow(tooMany);
+
+        EnrichmentBatchReport report = service(false).enrichPending();
+
+        verify(client, times(1)).enrichBatch(anyList());
+        assertThat(report.callError()).isSameAs(tooMany);
     }
 
     @Test
@@ -104,7 +116,7 @@ class EventEnrichmentServiceTest {
     void noCallWhenNothingIsPending() {
         select(0);
 
-        assertThat(service(false).enrichPending()).isEqualTo(new EnrichmentBatchReport(0, 0, 0, 0));
+        assertThat(service(false).enrichPending()).isEqualTo(new EnrichmentBatchReport(0, 0, 0, 0, null));
         verify(client, never()).enrichBatch(anyList());
     }
 }

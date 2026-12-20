@@ -25,9 +25,9 @@ import java.util.stream.Collectors;
  * <p>The model call sits between two short store transactions and is never
  * itself transactional, so no DB connection is held during the (slow) call.
  *
- * <p>Failure ladder (enrichment is additive — it never blocks serving):
- * transient client errors are retried in-cycle then the whole batch counts as
- * failed; invalid output is held back; both back the event off for 24 h.
+ * <p>Failure ladder (enrichment is additive — it never blocks serving): a failed
+ * call is reported back to {@link EnrichmentScheduler}, which stops the cycle;
+ * invalid output is held back and backs the event off for 24 h.
  */
 @Slf4j
 @Service
@@ -55,6 +55,7 @@ public class EventEnrichmentService {
         this.clock = clock;
     }
 
+    /** Enriches one batch with at most one model call. */
     public EnrichmentBatchReport enrichPending() {
         Instant now = clock.instant();
         List<String> ids = eventRepository.findIdsNeedingEnrichment(
@@ -66,20 +67,17 @@ public class EventEnrichmentService {
                 .flatMap(Optional::stream)
                 .toList();
         if (inputs.isEmpty()) {
-            return report(new EnrichmentBatchReport(ids.size(), 0, 0, 0));
+            return report(new EnrichmentBatchReport(ids.size(), 0, 0, 0, null));
         }
         Set<String> sent = inputs.stream().map(EnrichmentInput::id).collect(Collectors.toSet());
 
         String raw;
         try {
-            raw = callWithRetry(inputs);
+            raw = client.enrichBatch(inputs);
         } catch (RuntimeException exception) {
-            log.warn("Enrichment call failed for {} events after retries: {}",
-                    sent.size(), exception.toString());
-            if (!properties.dryRun()) {
-                store.recordAttempts(Set.of(), sent);
-            }
-            return report(new EnrichmentBatchReport(ids.size(), 0, 0, sent.size()));
+            // No retry and no attempt rows: the events stay eligible next cycle.
+            log.warn("Enrichment call failed for {} events: {}", sent.size(), exception.toString());
+            return report(new EnrichmentBatchReport(ids.size(), 0, 0, sent.size(), exception));
         }
 
         Map<String, EnrichmentResult> valid = validator.parseBatch(raw, sent);
@@ -93,27 +91,11 @@ public class EventEnrichmentService {
             store.recordAttempts(valid.keySet(), rejected);
         }
 
-        return report(new EnrichmentBatchReport(ids.size(), valid.size(), rejected.size(), 0));
+        return report(new EnrichmentBatchReport(ids.size(), valid.size(), rejected.size(), 0, null));
     }
 
     private EnrichmentBatchReport report(EnrichmentBatchReport report) {
-        log.info("Enrichment cycle: {}", report);
+        log.info("Enrichment batch: {}", report);
         return report;
-    }
-
-    private String callWithRetry(List<EnrichmentInput> inputs) {
-        RuntimeException last = null;
-
-        for (int attempt = 0; attempt <= properties.maxRetries(); attempt++) {
-            try {
-                return client.enrichBatch(inputs);
-            } catch (RuntimeException exception) {
-                last = exception;
-                log.debug("Enrichment batch attempt {} failed: {}",
-                        attempt, exception.toString());
-            }
-        }
-
-        throw last;
     }
 }

@@ -49,6 +49,9 @@ spring:
       chat: ${AI_CHAT_MODEL:none}
     openai:
       api-key: ${OPENAI_API_KEY:}
+      # One HTTP call per batch: the SDK must not retry a 429 on the free tier.
+      max-retries: 0
+      timeout: ${app.enrichment.call-timeout}
       chat:
         options:
           model: ${AI_OPENAI_MODEL:gpt-5.6-luna}
@@ -94,7 +97,9 @@ app:
     enabled: ${ENRICHMENT_ENABLED:false}
     dry-run: ${ENRICHMENT_DRY_RUN:false}
     batch-size: ${ENRICHMENT_BATCH_SIZE:10}
-    max-retries: ${ENRICHMENT_MAX_RETRIES:2}
+    daily-call-budget: ${ENRICHMENT_DAILY_CALL_BUDGET:400}
+    min-call-interval: ${ENRICHMENT_MIN_CALL_INTERVAL:PT6S}
+    call-timeout: ${ENRICHMENT_CALL_TIMEOUT:PT60S}
     prompt-version: ${ENRICHMENT_PROMPT_VERSION:1}
     model: ${ENRICHMENT_MODEL:gpt-5.6-luna}
     interval-ms: ${ENRICHMENT_INTERVAL_MS:300000}

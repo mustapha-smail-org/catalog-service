@@ -62,4 +62,16 @@ class EnrichmentPromptFactoryTest {
         assertThat(message).contains("id : evt-a", "id : evt-b", "id : evt-c");
         assertThat(factory.systemPrompt()).contains("JSON array", "\"id\"");
     }
+
+    @Test
+    void truncatesLongDescription() {
+        EnrichmentInput input = new EnrichmentInput(
+                "evt-1", "T", "a".repeat(10_000), "d".repeat(10_000), List.of(), null, null, null, "INDOOR");
+
+        String message = factory.userMessage(List.of(input));
+
+        assertThat(message).contains("Description : " + "d".repeat(2000) + "\n");
+        assertThat(message).contains("Accroche : " + "a".repeat(2000) + "\n");
+        assertThat(message).doesNotContain("d".repeat(2001));
+    }
 }

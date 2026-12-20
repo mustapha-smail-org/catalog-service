@@ -18,6 +18,9 @@ import java.util.List;
 @Component
 public class EnrichmentPromptFactory {
 
+    // Keeps one 10-event batch well under the free-tier TPM.
+    static final int MAX_TEXT = 2000;
+
     private final String systemPrompt;
 
     public EnrichmentPromptFactory(
@@ -46,8 +49,8 @@ public class EnrichmentPromptFactory {
     private void append(StringBuilder builder, EnrichmentInput input) {
         append(builder, "id", input.id());
         append(builder, "Titre", input.title());
-        append(builder, "Accroche", input.leadText());
-        append(builder, "Description", input.description());
+        append(builder, "Accroche", cap(input.leadText()));
+        append(builder, "Description", cap(input.description()));
         if (input.rawCategories() != null && !input.rawCategories().isEmpty()) {
             append(builder, "Tags source", String.join(";", input.rawCategories()));
         }
@@ -57,6 +60,10 @@ public class EnrichmentPromptFactory {
         }
         append(builder, "Tarif", input.priceType());
         append(builder, "environment", input.environment());
+    }
+
+    private static String cap(String text) {
+        return text != null && text.length() > MAX_TEXT ? text.substring(0, MAX_TEXT) : text;
     }
 
     private void append(StringBuilder builder, String label, String value) {
