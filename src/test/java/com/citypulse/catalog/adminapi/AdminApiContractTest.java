@@ -155,6 +155,20 @@ class AdminApiContractTest {
                 .isInstanceOf(SQLException.class);
     }
 
+    @Test
+    void reenrichClearsAttempt() throws SQLException {
+        insertEvent("r1", "now() + interval '1 day'", "now() + interval '1 day 2 hours'");
+        ownerExec("INSERT INTO event_enrichment (event_id, enrichment_model, enrichment_version, enrichment_source_version, enriched_at)"
+                + " VALUES ('r1', 'gemini', 1, now(), now())");
+        ownerExec("INSERT INTO ops.event_enrichment_attempts (event_id, last_attempt_at, failures) VALUES ('r1', now(), 3)");
+
+        adminExec("SELECT admin_api.request_reenrich('r1', 'alice')");
+
+        assertThat(ownerString("SELECT count(*) FROM ops.event_enrichment_attempts WHERE event_id = 'r1'")).isEqualTo("0");
+        assertThat(ownerString("SELECT (enrichment_source_version IS NULL) || '|' || enrichment_version FROM event_enrichment WHERE event_id = 'r1'"))
+                .isEqualTo("true|0");
+    }
+
     private static void insertEvent(String id, String start, String end) throws SQLException {
         ownerExec("INSERT INTO events (id, title, slug, start_date, end_date, created_at, updated_at, version) VALUES ('"
                 + id + "', '" + id + "', '" + id + "', (" + start + ") AT TIME ZONE 'UTC', (" + end + ") AT TIME ZONE 'UTC', now(), now(), 0)");
@@ -190,6 +204,13 @@ class AdminApiContractTest {
 
     private static String adminString(String sql) throws SQLException {
         try (Connection c = admin(); Statement st = c.createStatement(); ResultSet rs = st.executeQuery(sql)) {
+            assertThat(rs.next()).as("one row from: " + sql).isTrue();
+            return rs.getString(1);
+        }
+    }
+
+    private static String ownerString(String sql) throws SQLException {
+        try (Connection c = owner(); Statement st = c.createStatement(); ResultSet rs = st.executeQuery(sql)) {
             assertThat(rs.next()).as("one row from: " + sql).isTrue();
             return rs.getString(1);
         }
