@@ -90,10 +90,10 @@ SELECT e.id,
        COALESCE(e.end_date, e.start_date) >= (now() AT TIME ZONE 'UTC')     AS live,
        (e.latitude IS NOT NULL AND e.longitude IS NOT NULL)                 AS has_coords,
        COALESCE(e.image_url, '') <> ''                                      AS has_image,
-       (e.end_date < e.start_date OR EXISTS (SELECT 1
-                                             FROM public.event_occurrences o
-                                             WHERE o.event_id = e.id
-                                               AND o.end_date < o.start_date)) AS inverted_times,
+       COALESCE(e.end_date < e.start_date, false) OR EXISTS (SELECT 1
+                                                             FROM public.event_occurrences o
+                                                             WHERE o.event_id = e.id
+                                                               AND o.end_date < o.start_date) AS inverted_times,
        CASE
            WHEN en.event_id IS NULL THEN 'MISSING'
            WHEN en.enrichment_version = 0
@@ -267,7 +267,7 @@ BEGIN
 END
 $$;
 
--- The DURATION regex alone accepts the empty P and PT, hence the extra check.
+-- The DURATION regex alone accepts P, PT and a dangling T, which Java Duration.parse rejects.
 CREATE OR REPLACE FUNCTION admin_api.set_runtime_config(p_key TEXT, p_value TEXT, p_actor TEXT)
     RETURNS VOID
     LANGUAGE plpgsql
@@ -285,7 +285,8 @@ BEGIN
         RAISE EXCEPTION 'unknown config key: %', p_key USING ERRCODE = 'P0002';
     END IF;
     v_ok := CASE v_type
-        WHEN 'DURATION' THEN p_value ~ '^P(\d+D)?(T(\d+H)?(\d+M)?(\d+(\.\d+)?S)?)?$' AND p_value !~ '^PT?$'
+        WHEN 'DURATION' THEN p_value ~ '^P(\d+D)?(T(\d+H)?(\d+M)?(\d+(\.\d{1,9})?S)?)?$'
+                             AND p_value !~ '^PT?$' AND p_value !~ 'T$'
         WHEN 'INT' THEN CASE WHEN p_value ~ '^\d{1,10}$' THEN p_value::bigint <= 2147483647 ELSE false END
         WHEN 'BOOL' THEN p_value IN ('true', 'false')
         ELSE true
@@ -358,6 +359,8 @@ REVOKE ALL ON ALL TABLES IN SCHEMA admin_api, public, ops FROM paname_admin;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA admin_api, public, ops FROM paname_admin;
 REVOKE CREATE ON SCHEMA public FROM paname_admin;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA admin_api FROM PUBLIC, paname_admin;
+-- Global form: IN SCHEMA can only add to the global default, not revoke PUBLIC's EXECUTE.
+ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 
 GRANT USAGE ON SCHEMA admin_api TO paname_admin;
 GRANT SELECT ON admin_api.feedback_v, admin_api.reports_v, admin_api.job_runs_v, admin_api.catalog_health_v,

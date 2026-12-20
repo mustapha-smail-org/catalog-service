@@ -67,19 +67,26 @@ class AdminApiContractTest {
     }
 
     @Test
-    void adminCannotDdl() {
+    void adminCannotDdl() throws SQLException {
         assertDenied("CREATE TABLE public.sneaky (i int)");
         assertDenied("CREATE TABLE admin_api.sneaky (i int)");
         assertDenied("DROP VIEW admin_api.feedback_v");
         assertDenied("INSERT INTO admin_api.runtime_config (key, value, type) VALUES ('x', '1', 'INT')");
+
+        ownerExec("CREATE OR REPLACE FUNCTION admin_api.added_later() RETURNS int LANGUAGE sql AS 'SELECT 1'");
+        assertDenied("SELECT admin_api.added_later()");
     }
 
     @Test
     void setRuntimeConfigRejectsP1M() throws SQLException {
         ownerExec("INSERT INTO admin_api.runtime_config (key, value, type) VALUES ('enrichment.interval', 'PT10M', 'DURATION')");
 
-        assertThatThrownBy(() -> adminExec("SELECT admin_api.set_runtime_config('enrichment.interval', 'P1M', 'alice')"))
-                .isInstanceOf(SQLException.class);
+        for (String bad : new String[]{"P1M", "P1DT", "PT1.1234567890S"}) {
+            assertThatThrownBy(() -> adminExec("SELECT admin_api.set_runtime_config('enrichment.interval', '" + bad + "', 'alice')"))
+                    .as(bad).isInstanceOf(SQLException.class);
+        }
+        adminExec("SELECT admin_api.set_runtime_config('enrichment.interval', 'PT1.5S', 'alice')");
+        adminExec("SELECT admin_api.set_runtime_config('enrichment.interval', 'P1DT2H', 'alice')");
         adminExec("SELECT admin_api.set_runtime_config('enrichment.interval', 'PT1H30M', 'alice')");
 
         assertThat(adminString("SELECT value || '|' || updated_by FROM admin_api.runtime_config_v WHERE key = 'enrichment.interval'"))
