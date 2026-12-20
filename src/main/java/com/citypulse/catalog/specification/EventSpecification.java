@@ -5,6 +5,7 @@ import com.citypulse.catalog.entity.EventEntity;
 import com.citypulse.catalog.entity.EventEnrichmentEntity;
 import com.citypulse.catalog.entity.EventEnvironment;
 import com.citypulse.catalog.entity.EventOccurrenceEntity;
+import com.citypulse.catalog.entity.EventOverrideEntity;
 import com.citypulse.catalog.service.EventSearchCriteria;
 import com.citypulse.catalog.utils.DateRange;
 import jakarta.persistence.criteria.CriteriaBuilder;
@@ -38,8 +39,7 @@ public final class EventSpecification {
     public static Specification<EventEntity> matching(
             EventSearchCriteria criteria
     ) {
-        Specification<EventEntity> specification =
-                (root, query, builder) -> builder.conjunction();
+        Specification<EventEntity> specification = notHidden();
 
         if (criteria.dateRange() != null) {
             specification = specification.and(
@@ -85,6 +85,30 @@ public final class EventSpecification {
         }
 
         return specification;
+    }
+
+    private static Specification<EventEntity> notHidden() {
+        return (root, query, builder) -> {
+            Subquery<Long> hidden = query.subquery(Long.class);
+            Root<EventOverrideEntity> override = hidden.from(EventOverrideEntity.class);
+            hidden.select(builder.literal(1L)).where(
+                    builder.equal(override.get("eventId"), root.get("id")),
+                    builder.isTrue(override.get("hidden"))
+            );
+            return builder.not(builder.exists(hidden));
+        };
+    }
+
+    public static Specification<EventEntity> pinned(Instant now) {
+        return (root, query, builder) -> {
+            Subquery<Long> pinned = query.subquery(Long.class);
+            Root<EventOverrideEntity> override = pinned.from(EventOverrideEntity.class);
+            pinned.select(builder.literal(1L)).where(
+                    builder.equal(override.get("eventId"), root.get("id")),
+                    builder.greaterThan(override.<Instant>get("pinnedUntil"), now)
+            );
+            return builder.exists(pinned);
+        };
     }
 
     private static Specification<EventEntity> hasEnvironment(String environment) {

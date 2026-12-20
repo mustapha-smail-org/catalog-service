@@ -3,6 +3,7 @@ package com.citypulse.catalog.config;
 import com.citypulse.catalog.exception.EventIdentityConflictException;
 import com.citypulse.catalog.exception.InvalidKafkaEventException;
 import com.citypulse.events.avro.EventAvro;
+import com.citypulse.events.avro.IngestionRunSummary;
 import io.confluent.kafka.serializers.*;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.kafka.clients.CommonClientConfigs;
@@ -25,6 +26,7 @@ import org.springframework.kafka.core.*;
 import org.springframework.kafka.listener.ContainerProperties;
 import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
 import org.springframework.kafka.listener.DefaultErrorHandler;
+import org.springframework.kafka.support.serializer.ErrorHandlingDeserializer;
 import org.springframework.util.backoff.FixedBackOff;
 
 import java.io.IOException;
@@ -112,6 +114,40 @@ public class KafkaConsumerConfig {
         factory.setAutoStartup(properties.consumer().autoStartup());
 
         factory.getContainerProperties().setAckMode(ContainerProperties.AckMode.MANUAL_IMMEDIATE);
+
+        return factory;
+    }
+
+    @Bean
+    public ConsumerFactory<String, IngestionRunSummary> ingestionRunConsumerFactory(KafkaProperties properties) throws IOException {
+        Map<String, Object> config = commonProperties(properties);
+
+        config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
+        // A summary that cannot be read is handed to the error handler and skipped instead of failing every poll.
+        config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ErrorHandlingDeserializer.class);
+        config.put(ErrorHandlingDeserializer.VALUE_DESERIALIZER_CLASS, KafkaAvroDeserializer.class);
+        // Own group, so its rebalances never pause the events consumer.
+        config.put(ConsumerConfig.GROUP_ID_CONFIG, properties.consumer().groupId() + "-ingestion-runs");
+        config.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, properties.consumer().autoOffsetReset());
+        config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
+
+        config.put(KafkaAvroDeserializerConfig.SPECIFIC_AVRO_READER_CONFIG, true);
+
+        return new DefaultKafkaConsumerFactory<>(config);
+    }
+
+    @Bean
+    public ConcurrentKafkaListenerContainerFactory<String, IngestionRunSummary> ingestionRunListenerContainerFactory(ConsumerFactory<String, IngestionRunSummary> ingestionRunConsumerFactory, KafkaProperties properties) {
+        ConcurrentKafkaListenerContainerFactory<String, IngestionRunSummary> factory = new ConcurrentKafkaListenerContainerFactory<>();
+
+        // No dead letter: after the retries the summary is logged and skipped.
+        DefaultErrorHandler errorHandler = new DefaultErrorHandler(
+                new FixedBackOff(properties.retry().backoffMs(), Math.max(0, properties.retry().maxAttempts() - 1)));
+        errorHandler.addNotRetryableExceptions(DataIntegrityViolationException.class);
+
+        factory.setConsumerFactory(ingestionRunConsumerFactory);
+        factory.setCommonErrorHandler(errorHandler);
+        factory.setAutoStartup(properties.consumer().autoStartup());
 
         return factory;
     }

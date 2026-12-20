@@ -19,6 +19,7 @@ app:
     topic:
       events: citypulse.events.v1
       events-dlt: citypulse.events.v1.DLT
+      ingestion-runs: citypulse.ingestion-runs.v1
 
     consumer:
       group-id: catalog-service-openapi

@@ -91,7 +91,7 @@ class EventEnrichmentServiceTest {
         String invalid = validItem("e9").replace("CONCERT", "BOGUS");
         when(client.enrichBatch(anyList())).thenReturn("[" + valid + "," + invalid + "]");
 
-        EnrichmentBatchReport report = service(false).enrichPending();
+        EnrichmentBatchReport report = service(false).enrichPending(10);
 
         assertThat(report).isEqualTo(new EnrichmentBatchReport(10, 8, 2, 0, null));
         verify(client, times(1)).enrichBatch(anyList());
@@ -110,7 +110,7 @@ class EventEnrichmentServiceTest {
     private EnrichmentBatchReport callFails(RuntimeException failure) {
         select(2);
         when(client.enrichBatch(anyList())).thenThrow(failure);
-        return service(false).enrichPending();
+        return service(false).enrichPending(10);
     }
 
     private void assertBackedOff(RuntimeException failure) {
@@ -163,7 +163,7 @@ class EventEnrichmentServiceTest {
         RateLimitException tooMany = EnrichmentSchedulerTest.rateLimit("per minute");
         when(client.enrichBatch(anyList())).thenThrow(tooMany);
 
-        EnrichmentBatchReport report = service(false).enrichPending();
+        EnrichmentBatchReport report = service(false).enrichPending(10);
 
         verify(client, times(1)).enrichBatch(anyList());
         assertThat(report.callError()).isSameAs(tooMany);
@@ -174,7 +174,7 @@ class EventEnrichmentServiceTest {
         select(1);
         when(client.enrichBatch(anyList())).thenReturn("[" + validItem("e1") + "]");
 
-        EnrichmentBatchReport report = service(true).enrichPending();
+        EnrichmentBatchReport report = service(true).enrichPending(10);
 
         assertThat(report.enriched()).isEqualTo(1);
         assertThat(logged(Level.INFO)).anyMatch(m -> m.startsWith("[dry-run]") && m.contains("techno"));
@@ -186,7 +186,7 @@ class EventEnrichmentServiceTest {
     void noCallWhenNothingIsPending() {
         select(0);
 
-        assertThat(service(false).enrichPending()).isEqualTo(new EnrichmentBatchReport(0, 0, 0, 0, null));
+        assertThat(service(false).enrichPending(10)).isEqualTo(new EnrichmentBatchReport(0, 0, 0, 0, null));
         verify(client, never()).enrichBatch(anyList());
     }
 }

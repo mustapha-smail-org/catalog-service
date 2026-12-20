@@ -6,6 +6,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.function.IntSupplier;
 
 /** Daily Gemini call budget, counted per Pacific day because that is when Google resets the quota. */
 public class GeminiBudget {
@@ -14,9 +15,9 @@ public class GeminiBudget {
 
     private final Clock clock;
     private final JobRunRepository runs;
-    private final int dailyCalls;
+    private final IntSupplier dailyCalls;
 
-    public GeminiBudget(Clock clock, JobRunRepository runs, int dailyCalls) {
+    public GeminiBudget(Clock clock, JobRunRepository runs, IntSupplier dailyCalls) {
         this.clock = clock;
         this.runs = runs;
         this.dailyCalls = dailyCalls;
@@ -27,7 +28,7 @@ public class GeminiBudget {
     }
 
     public int remaining() {
-        return Math.max(0, dailyCalls - callsUsedToday());
+        return Math.max(0, dailyCalls.getAsInt() - callsUsedToday());
     }
 
     public Instant nextReset() {

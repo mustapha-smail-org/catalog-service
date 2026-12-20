@@ -1,9 +1,11 @@
 package com.citypulse.catalog.enrichment;
 
+import com.citypulse.catalog.config.RuntimeConfigService;
 import com.citypulse.catalog.ops.JobRunRecorder;
 import com.openai.errors.RateLimitException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -14,7 +16,8 @@ import java.time.Instant;
 import java.util.Map;
 
 /**
- * Fires the enrichment worker on a fixed cadence. Each cycle sends batches
+ * Ticks every minute and starts a cycle once the runtime-configured interval has passed since the
+ * last one (Spring cannot change a fixed delay at runtime); skipped entirely while soft-paused. Each cycle sends batches
  * back-to-back, {@code minCallInterval} apart, until nothing is left, the daily
  * budget is spent, or a call fails (a 429 is never retried). One ENRICHMENT
  * job_runs row per cycle; none while paused on an exhausted daily quota.
@@ -34,40 +37,65 @@ public class EnrichmentScheduler {
     private final EnrichmentProperties properties;
     private final Clock clock;
     private final Sleeper sleeper;
+    private final RuntimeConfigService config;
+    private final Duration defaultInterval;
     private Instant pausedUntil = Instant.MIN;
+    private Instant lastCycleStart = Instant.MIN;
+    private boolean softPaused;
 
     @Autowired
     public EnrichmentScheduler(EventEnrichmentService service, GeminiBudget budget, JobRunRecorder recorder,
-                               EnrichmentProperties properties, Clock clock) {
-        this(service, budget, recorder, properties, clock, Thread::sleep);
+                               EnrichmentProperties properties, Clock clock, RuntimeConfigService config,
+                               @Value("${app.enrichment.interval-ms:300000}") long intervalMs) {
+        this(service, budget, recorder, properties, clock, Thread::sleep, config, Duration.ofMillis(intervalMs));
     }
 
     EnrichmentScheduler(EventEnrichmentService service, GeminiBudget budget, JobRunRecorder recorder,
-                        EnrichmentProperties properties, Clock clock, Sleeper sleeper) {
+                        EnrichmentProperties properties, Clock clock, Sleeper sleeper,
+                        RuntimeConfigService config, Duration defaultInterval) {
         this.service = service;
         this.budget = budget;
         this.recorder = recorder;
         this.properties = properties;
         this.clock = clock;
         this.sleeper = sleeper;
+        this.config = config;
+        this.defaultInterval = defaultInterval;
     }
 
     @Scheduled(
             initialDelayString = "${app.enrichment.initial-delay-ms:60000}",
-            fixedDelayString = "${app.enrichment.interval-ms:300000}"
+            fixedDelayString = "${app.enrichment.tick-ms:60000}"
     )
     public void run() {
-        if (clock.instant().isBefore(pausedUntil)) {
+        Instant now = clock.instant();
+        if (now.isBefore(pausedUntil)) {
+            return;
+        }
+        boolean paused = config.getBool("enrichment.soft-paused", false);
+        if (paused != softPaused) {
+            softPaused = paused;
+            log.info("Enrichment soft-pause {}", paused ? "on" : "off");
+        }
+        if (paused) {
+            return;
+        }
+        Duration interval = config.getDuration("enrichment.interval", defaultInterval);
+        if (now.isBefore(lastCycleStart.plus(interval))) {
             return;
         }
         int left = budget.remaining();
         if (left <= 0) {
-            pausedUntil = budget.nextReset();
-            log.info("Enrichment budget spent, paused until {}", pausedUntil);
+            log.info("Enrichment budget spent, skipping cycle");
             return;
         }
 
         Instant started = clock.instant();
+        lastCycleStart = started;
+        int batchSize = config.getInt("enrichment.batch-size", properties.batchSize());
+        if (batchSize <= 0 || batchSize > 50) {
+            batchSize = properties.batchSize();
+        }
         Instant reset = budget.nextReset();
         int tried = 0;
         int enriched = 0;
@@ -89,7 +117,7 @@ public class EnrichmentScheduler {
                         break;
                     }
                 }
-                EnrichmentBatchReport report = service.enrichPending();
+                EnrichmentBatchReport report = service.enrichPending(batchSize);
                 if (report.called()) {
                     calls++;
                     left--;
@@ -107,7 +135,7 @@ public class EnrichmentScheduler {
                     break;
                 }
                 // Dry run saves nothing, so the next batch would be the same events again.
-                if (!report.called() || report.selected() < properties.batchSize() || properties.dryRun()) {
+                if (!report.called() || report.selected() < batchSize || properties.dryRun()) {
                     break;
                 }
             }

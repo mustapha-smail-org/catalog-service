@@ -18,7 +18,7 @@ class GeminiBudgetTest {
 
     private GeminiBudget budgetAt(String parisTime) {
         Instant now = OffsetDateTime.parse(parisTime).toInstant();
-        return new GeminiBudget(Clock.fixed(now, ZoneId.of("Europe/Paris")), runs, 400);
+        return new GeminiBudget(Clock.fixed(now, ZoneId.of("Europe/Paris")), runs, () -> 400);
     }
 
     @Test

@@ -39,7 +39,6 @@ public class JobRunRecorder {
         return repository.deleteByStartedAtBefore(clock.instant().minus(d));
     }
 
-    // Runs only when scheduling is on (EnrichmentConfig, app.enrichment.enabled).
     @Scheduled(cron = "0 0 4 1 * *", zone = "Europe/Paris")
     void purgeMonthly() {
         purgeOlderThan(RETENTION);

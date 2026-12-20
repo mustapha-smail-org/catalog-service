@@ -27,6 +27,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.stream.Stream;
 
 @Slf4j
 @Service
@@ -39,6 +40,7 @@ public class EventQueryService {
     private final EventResponseMapper mapper;
     private final DateRangeResolver dateRangeResolver;
     private final EventCursorCodec cursorCodec;
+    private final EventOverrides overrides;
 
     @Cacheable(value = CachingConfig.EVENTS, keyGenerator = CachingConfig.DAY_KEY)
     public CursorPageResponse<EventSummaryResponse> findEvents(EventSearchRequest request) {
@@ -52,16 +54,16 @@ public class EventQueryService {
         return query(request, true, mapper::toMapMarker);
     }
 
-    @Cacheable(CachingConfig.EVENT_BY_ID)
+    @Cacheable(value = CachingConfig.EVENT_BY_ID, keyGenerator = CachingConfig.DAY_KEY)
     public EventDetailResponse findById(String eventId) {
         log.info("Searching for event: {}", eventId);
-        return eventRepository.findById(eventId).map(mapper::toDetail).orElseThrow(() -> new EventNotFoundException(eventId));
+        return eventRepository.findById(eventId).filter(this::visible).map(mapper::toDetail).orElseThrow(() -> new EventNotFoundException(eventId));
     }
 
-    @Cacheable(CachingConfig.EVENT_BY_SLUG)
+    @Cacheable(value = CachingConfig.EVENT_BY_SLUG, keyGenerator = CachingConfig.DAY_KEY)
     public EventDetailResponse findBySlug(String slug) {
         log.info("Searching for event slug: {}", slug);
-        return eventRepository.findBySlug(slug).map(mapper::toDetail).orElseThrow(() -> new EventNotFoundException(slug));
+        return eventRepository.findBySlug(slug).filter(this::visible).map(mapper::toDetail).orElseThrow(() -> new EventNotFoundException(slug));
     }
 
     @Cacheable(CachingConfig.CATEGORIES)
@@ -113,6 +115,15 @@ public class EventQueryService {
 
         Sort order = sortFor(sort);
 
+        // Pinned events lead the first RELEVANCE page and are kept out of the keyset pages after it.
+        List<EventEntity> pinned = List.of();
+        if (sort == EventSort.RELEVANCE) {
+            if (criteria.cursor() == null) {
+                pinned = eventRepository.findBy(specification.and(overrides.pinnedNow()), q -> q.sortBy(order).limit(limit).all());
+            }
+            specification = specification.and(overrides.notPinnedNow());
+        }
+
         // findBy skips the COUNT query that a Page would run.
         List<EventEntity> content = eventRepository.findBy(specification, q -> q.sortBy(order).limit(limit + 1).all());
 
@@ -126,7 +137,11 @@ public class EventQueryService {
             nextCursor = cursorCodec.encode(cursorFor(sort, selected.getLast()));
         }
 
-        return new CursorPageResponse<>(selected.stream().map(responseMapper).toList(), nextCursor, hasNext);
+        return new CursorPageResponse<>(Stream.concat(pinned.stream(), selected.stream()).map(responseMapper).toList(), nextCursor, hasNext);
+    }
+
+    private boolean visible(EventEntity event) {
+        return !overrides.isHidden(event.getId());
     }
 
     private Sort sortFor(EventSort sort) {
