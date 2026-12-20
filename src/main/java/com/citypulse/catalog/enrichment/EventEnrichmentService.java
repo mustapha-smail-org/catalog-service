@@ -1,10 +1,15 @@
 package com.citypulse.catalog.enrichment;
 
 import com.citypulse.catalog.repository.EventRepository;
+import com.openai.errors.BadRequestException;
+import com.openai.errors.PermissionDeniedException;
+import com.openai.errors.UnauthorizedException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
+import java.io.InterruptedIOException;
+import java.net.http.HttpTimeoutException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -26,7 +31,8 @@ import java.util.stream.Collectors;
  * itself transactional, so no DB connection is held during the (slow) call.
  *
  * <p>Failure ladder (enrichment is additive — it never blocks serving): a failed
- * call is reported back to {@link EnrichmentScheduler}, which stops the cycle;
+ * call is reported back to {@link EnrichmentScheduler}, which stops the cycle (a timeout or
+ * 400 also backs the batch off for 24 h);
  * invalid output is held back and backs the event off for 24 h.
  */
 @Slf4j
@@ -75,7 +81,14 @@ public class EventEnrichmentService {
         try {
             raw = client.enrichBatch(inputs);
         } catch (RuntimeException exception) {
-            // No retry and no attempt rows: the events stay eligible next cycle.
+            // No retry. Only a batch-shaped failure (timeout, 400) backs the batch off;
+            // 429, 401/403, 5xx and connection errors leave it eligible next cycle.
+            if (isBatchShaped(exception)) {
+                store.recordAttempts(Set.of(), sent);
+            }
+            if (isAuthFailure(exception)) {
+                log.error("Gemini rejected the key or permission, check GEMINI_API_KEY: {}", exception.toString());
+            }
             log.warn("Enrichment call failed for {} events: {}", sent.size(), exception.toString());
             return report(new EnrichmentBatchReport(ids.size(), 0, 0, sent.size(), exception));
         }
@@ -85,13 +98,33 @@ public class EventEnrichmentService {
         rejected.removeAll(valid.keySet());
 
         if (properties.dryRun()) {
-            log.info("[dry-run] would enrich {}", valid.keySet());
+            log.info("[dry-run] would enrich {}", valid);
         } else {
             valid.forEach(store::save);
             store.recordAttempts(valid.keySet(), rejected);
         }
 
         return report(new EnrichmentBatchReport(ids.size(), valid.size(), rejected.size(), 0, null));
+    }
+
+    private static boolean isBatchShaped(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof BadRequestException
+                    || cause instanceof InterruptedIOException // SocketTimeoutException
+                    || cause instanceof HttpTimeoutException) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isAuthFailure(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof UnauthorizedException || cause instanceof PermissionDeniedException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private EnrichmentBatchReport report(EnrichmentBatchReport report) {

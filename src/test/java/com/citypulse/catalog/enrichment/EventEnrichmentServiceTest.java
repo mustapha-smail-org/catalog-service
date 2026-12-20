@@ -1,14 +1,29 @@
 package com.citypulse.catalog.enrichment;
 
 import com.citypulse.catalog.repository.EventRepository;
+import com.openai.core.JsonField;
+import com.openai.core.JsonValue;
+import com.openai.core.http.Headers;
+import com.openai.errors.BadRequestException;
+import com.openai.errors.InternalServerException;
+import com.openai.errors.OpenAIIoException;
 import com.openai.errors.RateLimitException;
+import com.openai.errors.UnauthorizedException;
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
+import java.net.ConnectException;
+import java.net.SocketTimeoutException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -30,6 +45,17 @@ class EventEnrichmentServiceTest {
     private final EnrichmentStore store = mock(EnrichmentStore.class);
     private final EnrichmentClient client = mock(EnrichmentClient.class);
     private final EnrichmentValidator validator = new EnrichmentValidator();
+
+    private final ListAppender<ILoggingEvent> logs = new ListAppender<>();
+
+    private List<String> logged(Level level) {
+        return logs.list.stream().filter(e -> e.getLevel() == level).map(ILoggingEvent::getFormattedMessage).toList();
+    }
+
+    EventEnrichmentServiceTest() {
+        logs.start();
+        ((Logger) LoggerFactory.getLogger(EventEnrichmentService.class)).addAppender(logs);
+    }
 
     private static final Instant NOW = Instant.parse("2026-08-10T12:00:00Z");
 
@@ -75,17 +101,60 @@ class EventEnrichmentServiceTest {
         verify(store).recordAttempts(Set.copyOf(ids.subList(0, 8)), Set.of("e9", "e10"));
     }
 
-    @Test
-    void noAttemptsRecordedOnCallFailure() {
+    private static JsonField<com.openai.models.ErrorObject> errorBody() {
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        JsonField<com.openai.models.ErrorObject> error = (JsonField) JsonValue.from(Map.of());
+        return error;
+    }
+
+    private EnrichmentBatchReport callFails(RuntimeException failure) {
         select(2);
-        RuntimeException timeout = new RuntimeException("timeout");
-        when(client.enrichBatch(anyList())).thenThrow(timeout);
+        when(client.enrichBatch(anyList())).thenThrow(failure);
+        return service(false).enrichPending();
+    }
 
-        EnrichmentBatchReport report = service(false).enrichPending();
+    private void assertBackedOff(RuntimeException failure) {
+        assertThat(callFails(failure)).isEqualTo(new EnrichmentBatchReport(2, 0, 0, 2, failure));
+        verify(store, never()).save(any(), any());
+        verify(store).recordAttempts(Set.of(), Set.of("e1", "e2"));
+    }
 
-        assertThat(report).isEqualTo(new EnrichmentBatchReport(2, 0, 0, 2, timeout));
+    private void assertRetryable(RuntimeException failure) {
+        assertThat(callFails(failure).callError()).isSameAs(failure);
         verify(store, never()).save(any(), any());
         verify(store, never()).recordAttempts(any(), any());
+    }
+
+    @Test
+    void attemptsRecordedOnTimeout() {
+        assertBackedOff(new OpenAIIoException("timeout", new SocketTimeoutException("Read timed out")));
+    }
+
+    @Test
+    void attemptsRecordedOn400() {
+        assertBackedOff(BadRequestException.builder().headers(Headers.builder().build()).error(errorBody()).build());
+    }
+
+    @Test
+    void noAttemptsOn401() {
+        assertRetryable(UnauthorizedException.builder().headers(Headers.builder().build()).error(errorBody()).build());
+        assertThat(logged(Level.ERROR)).singleElement().asString().contains("401");
+    }
+
+    @Test
+    void noAttemptsOn5xx() {
+        assertRetryable(InternalServerException.builder().statusCode(503).headers(Headers.builder().build())
+                .error(errorBody()).build());
+    }
+
+    @Test
+    void noAttemptsOnConnectionRefused() {
+        assertRetryable(new OpenAIIoException("refused", new ConnectException("Connection refused")));
+    }
+
+    @Test
+    void noAttemptsOnUnclassifiedFailure() {
+        assertRetryable(new RuntimeException("boom"));
     }
 
     @Test
@@ -108,6 +177,7 @@ class EventEnrichmentServiceTest {
         EnrichmentBatchReport report = service(true).enrichPending();
 
         assertThat(report.enriched()).isEqualTo(1);
+        assertThat(logged(Level.INFO)).anyMatch(m -> m.startsWith("[dry-run]") && m.contains("techno"));
         verify(store, never()).save(any(), any());
         verify(store, never()).recordAttempts(any(), any());
     }
