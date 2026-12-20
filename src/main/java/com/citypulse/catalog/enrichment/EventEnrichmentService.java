@@ -1,24 +1,39 @@
 package com.citypulse.catalog.enrichment;
 
 import com.citypulse.catalog.repository.EventRepository;
+import com.openai.errors.BadRequestException;
+import com.openai.errors.PermissionDeniedException;
+import com.openai.errors.UnauthorizedException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
+import java.io.InterruptedIOException;
+import java.net.http.HttpTimeoutException;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
- * The enrichment worker: picks events whose enrichment is missing or stale,
- * asks the {@link EnrichmentClient} for a result, validates it, and hands it to
- * {@link EnrichmentStore} to persist. Isolated from the Kafka consumer and the
+ * The enrichment worker: picks a batch of events whose enrichment is missing or
+ * stale, enriches them in one {@link EnrichmentClient} call, keeps the valid
+ * items and hands them to {@link EnrichmentStore}; every sent event is recorded
+ * as an attempt (invalid or missing items count as failures). Isolated from the Kafka consumer and the
  * REST path (Track B locked decision); only wires when {@code app.enrichment.enabled}.
  *
  * <p>The model call sits between two short store transactions and is never
  * itself transactional, so no DB connection is held during the (slow) call.
  *
- * <p>Failure ladder (enrichment is additive — it never blocks serving):
- * transient client errors are retried in-cycle then the event is left for the
- * next cycle; invalid output is held back; both leave the event unenriched.
+ * <p>Failure ladder (enrichment is additive — it never blocks serving): a failed
+ * call is reported back to {@link EnrichmentScheduler}, which stops the cycle (a timeout or
+ * 400 also backs the batch off for 24 h);
+ * invalid output is held back and backs the event off for 24 h.
  */
 @Slf4j
 @Service
@@ -30,79 +45,90 @@ public class EventEnrichmentService {
     private final EnrichmentClient client;
     private final EnrichmentValidator validator;
     private final EnrichmentProperties properties;
+    private final Clock clock;
 
     public EventEnrichmentService(EventRepository eventRepository,
                                   EnrichmentStore store,
                                   EnrichmentClient client,
                                   EnrichmentValidator validator,
-                                  EnrichmentProperties properties) {
+                                  EnrichmentProperties properties,
+                                  Clock clock) {
         this.eventRepository = eventRepository;
         this.store = store;
         this.client = client;
         this.validator = validator;
         this.properties = properties;
+        this.clock = clock;
     }
 
+    /** Enriches one batch with at most one model call. */
     public EnrichmentBatchReport enrichPending() {
+        Instant now = clock.instant();
         List<String> ids = eventRepository.findIdsNeedingEnrichment(
-                properties.promptVersion(), properties.batchSize());
+                properties.promptVersion(), now, now.minus(Duration.ofHours(24)),
+                properties.batchSize());
 
-        int enriched = 0;
-        int skipped = 0;
-        int failed = 0;
+        List<EnrichmentInput> inputs = ids.stream()
+                .map(store::loadInput)
+                .flatMap(Optional::stream)
+                .toList();
+        if (inputs.isEmpty()) {
+            return report(new EnrichmentBatchReport(ids.size(), 0, 0, 0, null));
+        }
+        Set<String> sent = inputs.stream().map(EnrichmentInput::id).collect(Collectors.toSet());
 
-        for (String id : ids) {
-            EnrichmentInput input = store.loadInput(id).orElse(null);
-            if (input == null) {
-                continue;
+        String raw;
+        try {
+            raw = client.enrichBatch(inputs);
+        } catch (RuntimeException exception) {
+            // No retry. Only a batch-shaped failure (timeout, 400) backs the batch off;
+            // 429, 401/403, 5xx and connection errors leave it eligible next cycle.
+            if (isBatchShaped(exception)) {
+                store.recordAttempts(Set.of(), sent);
             }
-
-            EnrichmentResult result;
-            try {
-                result = callWithRetry(id, input);
-            } catch (RuntimeException exception) {
-                failed++;
-                log.warn("Enrichment failed for {} after retries: {}",
-                        id, exception.toString());
-                continue;
+            if (isAuthFailure(exception)) {
+                log.error("Gemini rejected the key or permission, check GEMINI_API_KEY: {}", exception.toString());
             }
-
-            List<String> errors = validator.validate(result);
-            if (!errors.isEmpty()) {
-                skipped++;
-                log.warn("Discarding invalid enrichment for {}: {}", id, errors);
-                continue;
-            }
-
-            if (properties.dryRun()) {
-                enriched++;
-                log.info("[dry-run] would enrich {}", id);
-                continue;
-            }
-
-            store.save(id, result);
-            enriched++;
+            log.warn("Enrichment call failed for {} events: {}", sent.size(), exception.toString());
+            return report(new EnrichmentBatchReport(ids.size(), 0, 0, sent.size(), exception));
         }
 
-        EnrichmentBatchReport report =
-                new EnrichmentBatchReport(ids.size(), enriched, skipped, failed);
-        log.info("Enrichment cycle: {}", report);
-        return report;
+        Map<String, EnrichmentResult> valid = validator.parseBatch(raw, sent);
+        Set<String> rejected = new HashSet<>(sent);
+        rejected.removeAll(valid.keySet());
+
+        if (properties.dryRun()) {
+            log.info("[dry-run] would enrich {}", valid);
+        } else {
+            valid.forEach(store::save);
+            store.recordAttempts(valid.keySet(), rejected);
+        }
+
+        return report(new EnrichmentBatchReport(ids.size(), valid.size(), rejected.size(), 0, null));
     }
 
-    private EnrichmentResult callWithRetry(String eventId, EnrichmentInput input) {
-        RuntimeException last = null;
-
-        for (int attempt = 0; attempt <= properties.maxRetries(); attempt++) {
-            try {
-                return client.enrich(input);
-            } catch (RuntimeException exception) {
-                last = exception;
-                log.debug("Enrichment attempt {} for {} failed: {}",
-                        attempt, eventId, exception.toString());
+    private static boolean isBatchShaped(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof BadRequestException
+                    || cause instanceof InterruptedIOException // SocketTimeoutException
+                    || cause instanceof HttpTimeoutException) {
+                return true;
             }
         }
+        return false;
+    }
 
-        throw last;
+    private static boolean isAuthFailure(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof UnauthorizedException || cause instanceof PermissionDeniedException) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private EnrichmentBatchReport report(EnrichmentBatchReport report) {
+        log.info("Enrichment batch: {}", report);
+        return report;
     }
 }

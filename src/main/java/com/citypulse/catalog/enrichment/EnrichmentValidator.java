@@ -1,9 +1,16 @@
 package com.citypulse.catalog.enrichment;
 
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -11,8 +18,57 @@ import java.util.Set;
  * vocab membership, array caps, single energy level, and 0–100 scores. Returns
  * every problem found so a rejected result can be logged usefully.
  */
+@Slf4j
 @Component
 public class EnrichmentValidator {
+
+    private static final JsonMapper JSON = JsonMapper.builder()
+            .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+            .build();
+
+    /**
+     * Parses a batch reply into valid results keyed by event id. Prose around the
+     * array is ignored (first '[' to last ']'); unknown, duplicate, malformed and
+     * invalid items are dropped, so the caller counts them as failed attempts.
+     */
+    public Map<String, EnrichmentResult> parseBatch(String raw, Set<String> expectedIds) {
+        Map<String, EnrichmentResult> results = new HashMap<>();
+        int start = raw == null ? -1 : raw.indexOf('[');
+        int end = raw == null ? -1 : raw.lastIndexOf(']');
+        if (start < 0 || end < start) {
+            log.warn("Enrichment reply holds no JSON array");
+            return results;
+        }
+
+        JsonNode items;
+        try {
+            items = JSON.readTree(raw.substring(start, end + 1));
+        } catch (JacksonException exception) {
+            log.warn("Enrichment reply is not valid JSON: {}", exception.getOriginalMessage());
+            return results;
+        }
+
+        for (JsonNode item : items) {
+            String id = item.path("id").asString(null);
+            if (id == null || !expectedIds.contains(id) || results.containsKey(id)) {
+                continue;
+            }
+            EnrichmentResult result;
+            try {
+                result = JSON.treeToValue(item, EnrichmentResult.class);
+            } catch (JacksonException exception) {
+                log.warn("Discarding malformed enrichment for {}: {}", id, exception.getOriginalMessage());
+                continue;
+            }
+            List<String> errors = validate(result);
+            if (errors.isEmpty()) {
+                results.put(id, result);
+            } else {
+                log.warn("Discarding invalid enrichment for {}: {}", id, errors);
+            }
+        }
+        return results;
+    }
 
     public List<String> validate(EnrichmentResult result) {
         List<String> errors = new ArrayList<>();

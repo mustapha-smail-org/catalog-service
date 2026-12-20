@@ -39,4 +39,5 @@ spring:
     model:
       chat: none
     openai:
+      base-url: https://generativelanguage.googleapis.com/v1beta/openai
       api-key: test-key

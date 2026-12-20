@@ -9,14 +9,17 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -50,9 +53,14 @@ class EnrichmentStoreIT {
     private EventRepository eventRepository;
     @Autowired
     private EventEnrichmentRepository enrichmentRepository;
+    @Autowired
+    private JdbcTemplate jdbc;
+    @Autowired
+    private Clock clock;
 
     @BeforeEach
     void clean() {
+        jdbc.update("DELETE FROM ops.event_enrichment_attempts");
         enrichmentRepository.deleteAll();
         eventRepository.deleteAll();
     }
@@ -97,5 +105,24 @@ class EnrichmentStoreIT {
         });
         assertThat(eventRepository.findById("evt-2")).get()
                 .extracting(EventEntity::getRankScore).isEqualTo(expectedRank);
+    }
+
+    @Test
+    void recordAttemptsStampsEveryEventAndCountsOnlyFailures() {
+        for (String id : List.of("ok", "bad", "gone-bad")) {
+            eventRepository.saveAndFlush(new EventEntity(id, id, Instant.parse("2026-09-01T18:00:00Z")));
+        }
+        jdbc.update("INSERT INTO ops.event_enrichment_attempts VALUES ('ok', now() - interval '2 days', 3)");
+        jdbc.update("INSERT INTO ops.event_enrichment_attempts VALUES ('bad', now() - interval '2 days', 1)");
+        Instant before = clock.instant().minusSeconds(1);
+
+        store.recordAttempts(Set.of("ok"), Set.of("bad", "gone-bad", "deleted-meanwhile"));
+
+        Map<String, Integer> failures = new java.util.HashMap<>();
+        jdbc.query("SELECT event_id, failures, last_attempt_at FROM ops.event_enrichment_attempts", rs -> {
+            failures.put(rs.getString(1), rs.getInt(2));
+            assertThat(rs.getTimestamp(3).toInstant()).isAfter(before);
+        });
+        assertThat(failures).containsExactlyInAnyOrderEntriesOf(Map.of("ok", 0, "bad", 2, "gone-bad", 1));
     }
 }

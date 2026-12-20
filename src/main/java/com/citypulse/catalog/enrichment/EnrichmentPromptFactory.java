@@ -7,15 +7,19 @@ import org.springframework.stereotype.Component;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 
 /**
  * Builds the two prompt halves for the enrichment call: the frozen system
- * prompt (loaded once from a classpath resource) and the per-event user message
- * (empty fields omitted so absence reads as absence). Kept separate from the
+ * prompt (loaded once from a classpath resource) and the batch user message:
+ * one block per event, keyed by id, empty fields omitted so absence reads as absence. Kept separate from the
  * client so the prompt text is unit-testable without any model wiring.
  */
 @Component
 public class EnrichmentPromptFactory {
+
+    // Keeps one 10-event batch well under the free-tier TPM.
+    static final int MAX_TEXT = 2000;
 
     private final String systemPrompt;
 
@@ -33,11 +37,20 @@ public class EnrichmentPromptFactory {
         return systemPrompt;
     }
 
-    public String userMessage(EnrichmentInput input) {
-        StringBuilder builder = new StringBuilder("Événement à enrichir :\n\n");
+    public String userMessage(List<EnrichmentInput> inputs) {
+        StringBuilder builder = new StringBuilder("Événements à enrichir :\n");
+        for (EnrichmentInput input : inputs) {
+            builder.append('\n');
+            append(builder, input);
+        }
+        return builder.toString();
+    }
+
+    private void append(StringBuilder builder, EnrichmentInput input) {
+        append(builder, "id", input.id());
         append(builder, "Titre", input.title());
-        append(builder, "Accroche", input.leadText());
-        append(builder, "Description", input.description());
+        append(builder, "Accroche", cap(input.leadText()));
+        append(builder, "Description", cap(input.description()));
         if (input.rawCategories() != null && !input.rawCategories().isEmpty()) {
             append(builder, "Tags source", String.join(";", input.rawCategories()));
         }
@@ -47,7 +60,10 @@ public class EnrichmentPromptFactory {
         }
         append(builder, "Tarif", input.priceType());
         append(builder, "environment", input.environment());
-        return builder.toString();
+    }
+
+    private static String cap(String text) {
+        return text != null && text.length() > MAX_TEXT ? text.substring(0, MAX_TEXT) : text;
     }
 
     private void append(StringBuilder builder, String label, String value) {
