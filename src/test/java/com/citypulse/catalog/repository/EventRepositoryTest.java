@@ -247,7 +247,8 @@ class EventRepositoryTest {
                 enrichmentFor(current, 1, sourceV1)));
         entityManager.clear();
 
-        assertThat(repository.findIdsNeedingEnrichment(1, 50))
+        assertThat(repository.findIdsNeedingEnrichment(
+                1, Instant.parse("2026-08-01T00:00:00Z"), Instant.parse("2026-07-31T00:00:00Z"), 50))
                 .containsExactlyInAnyOrder("need-missing", "need-oldver", "need-stale")
                 .doesNotContain("skip-current");
     }

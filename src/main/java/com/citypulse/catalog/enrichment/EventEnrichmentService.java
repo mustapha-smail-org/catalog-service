@@ -5,6 +5,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 
 /**
@@ -30,22 +33,27 @@ public class EventEnrichmentService {
     private final EnrichmentClient client;
     private final EnrichmentValidator validator;
     private final EnrichmentProperties properties;
+    private final Clock clock;
 
     public EventEnrichmentService(EventRepository eventRepository,
                                   EnrichmentStore store,
                                   EnrichmentClient client,
                                   EnrichmentValidator validator,
-                                  EnrichmentProperties properties) {
+                                  EnrichmentProperties properties,
+                                  Clock clock) {
         this.eventRepository = eventRepository;
         this.store = store;
         this.client = client;
         this.validator = validator;
         this.properties = properties;
+        this.clock = clock;
     }
 
     public EnrichmentBatchReport enrichPending() {
+        Instant now = clock.instant();
         List<String> ids = eventRepository.findIdsNeedingEnrichment(
-                properties.promptVersion(), properties.batchSize());
+                properties.promptVersion(), now, now.minus(Duration.ofHours(24)),
+                properties.batchSize());
 
         int enriched = 0;
         int skipped = 0;

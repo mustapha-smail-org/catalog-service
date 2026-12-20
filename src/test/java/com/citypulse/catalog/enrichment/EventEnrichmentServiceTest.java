@@ -3,6 +3,10 @@ package com.citypulse.catalog.enrichment;
 import com.citypulse.catalog.repository.EventRepository;
 import org.junit.jupiter.api.Test;
 
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 
@@ -22,6 +26,8 @@ class EventEnrichmentServiceTest {
     private final EnrichmentClient client = mock(EnrichmentClient.class);
     private final EnrichmentValidator validator = new EnrichmentValidator();
 
+    private static final Instant NOW = Instant.parse("2026-08-10T12:00:00Z");
+
     private final EnrichmentInput input = new EnrichmentInput(
             "Title", null, null, List.of(), null, null, "gratuit", "OUTDOOR");
 
@@ -34,11 +40,12 @@ class EventEnrichmentServiceTest {
     private EventEnrichmentService service(boolean dryRun) {
         EnrichmentProperties props =
                 new EnrichmentProperties(true, dryRun, 50, 2, 1, "test-model");
-        return new EventEnrichmentService(eventRepository, store, client, validator, props);
+        return new EventEnrichmentService(eventRepository, store, client, validator, props,
+                Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
     private void selectSingleEvent() {
-        when(eventRepository.findIdsNeedingEnrichment(1, 50)).thenReturn(List.of("e1"));
+        when(eventRepository.findIdsNeedingEnrichment(1, NOW, NOW.minus(Duration.ofHours(24)), 50)).thenReturn(List.of("e1"));
         when(store.loadInput("e1")).thenReturn(Optional.of(input));
     }
 
