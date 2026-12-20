@@ -76,4 +76,15 @@ class DateRangeResolverTest {
                 Instant.parse("2026-01-15T23:00:00Z")
         ));
     }
+
+    @Test
+    void upcomingStartsAtParisMidnight() {
+        DateRangeResolver r = new DateRangeResolver(
+                Clock.fixed(Instant.parse("2026-12-20T09:00:00Z"), PARIS));
+
+        assertThat(r.upcoming()).isEqualTo(new DateRange(
+                Instant.parse("2026-12-19T23:00:00Z"),
+                Instant.parse("2031-12-19T23:00:00Z")
+        ));
+    }
 }
