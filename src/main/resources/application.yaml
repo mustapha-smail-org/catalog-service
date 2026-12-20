@@ -116,6 +116,7 @@ app:
     topic:
       events: ${KAFKA_EVENTS_TOPIC:citypulse.events.v1}
       events-dlt: ${KAFKA_EVENTS_DLT_TOPIC:citypulse.events.v1.DLT}
+      ingestion-runs: citypulse.ingestion-runs.v1
 
     consumer:
       group-id: ${KAFKA_CONSUMER_GROUP_ID:catalog-service-v1}

@@ -4,6 +4,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.ApplicationContext;
+import org.springframework.scheduling.config.ScheduledTaskHolder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -16,7 +18,7 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-@SpringBootTest
+@SpringBootTest(properties = "app.enrichment.enabled=false")
 @Testcontainers(disabledWithoutDocker = true)
 class JobRunRecorderTest {
 
@@ -35,6 +37,7 @@ class JobRunRecorderTest {
 
     @Autowired JobRunRecorder recorder;
     @Autowired JobRunRepository repository;
+    @Autowired ApplicationContext context;
 
     @BeforeEach
     void clean() {
@@ -82,5 +85,13 @@ class JobRunRecorderTest {
 
         assertThat(repository.enrichmentCallsSince(now.minusSeconds(3600))).isEqualTo(2L);
         assertThat(repository.enrichmentCallsSince(now.plusSeconds(1))).isZero();
+    }
+
+    @Test
+    void purgeIsScheduledWithEnrichmentDisabled() {
+        assertThat(context.getBeanProvider(ScheduledTaskHolder.class).stream()
+                .flatMap(holder -> holder.getScheduledTasks().stream())
+                .map(task -> task.getTask().toString()))
+                .anyMatch(task -> task.endsWith("JobRunRecorder.purgeMonthly"));
     }
 }

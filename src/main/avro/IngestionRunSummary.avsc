@@ -1,0 +1,49 @@
+{
+  "fields": [
+    {
+      "name": "startedAt",
+      "type": {
+        "logicalType": "timestamp-millis",
+        "type": "long"
+      }
+    },
+    {
+      "name": "finishedAt",
+      "type": {
+        "logicalType": "timestamp-millis",
+        "type": "long"
+      }
+    },
+    {
+      "name": "status",
+      "type": "string"
+    },
+    {
+      "name": "fetched",
+      "type": "int"
+    },
+    {
+      "name": "published",
+      "type": "int"
+    },
+    {
+      "name": "skipped",
+      "type": "int"
+    },
+    {
+      "name": "failed",
+      "type": "int"
+    },
+    {
+      "default": null,
+      "name": "error",
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  ],
+  "name": "IngestionRunSummary",
+  "namespace": "com.citypulse.events.avro",
+  "type": "record"
+}
