@@ -17,19 +17,19 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.cache.CacheManager;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageImpl;
-import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
@@ -64,6 +64,8 @@ class EventQueryCacheTest {
     private EventCursorCodec cursorCodec;
     @Autowired
     private CacheManager cacheManager;
+    @Autowired
+    private MutableClock clock;
 
     @BeforeEach
     void reset_and_stub() {
@@ -76,8 +78,8 @@ class EventQueryCacheTest {
         when(dateRangeResolver.resolve(any())).thenReturn(range);
         when(dateRangeResolver.resolveDate(any())).thenReturn(range);
         when(cursorCodec.decode(any())).thenReturn(null);
-        Page<EventEntity> empty = new PageImpl<>(List.of());
-        when(repository.findAll(any(Specification.class), any(Pageable.class))).thenReturn(empty);
+        clock.set(Instant.parse("2026-08-13T08:00:00Z"));
+        doReturn(List.of()).when(repository).findBy(any(Specification.class), any());
         when(mapper.toDetail(any())).thenReturn(mock(EventDetailResponse.class));
     }
 
@@ -89,7 +91,7 @@ class EventQueryCacheTest {
         service.findEvents(request);
 
         // Repository hit once; the second call came from the cache.
-        verify(repository, times(1)).findAll(any(Specification.class), any(Pageable.class));
+        verify(repository, times(1)).findBy(any(Specification.class), any());
     }
 
     @Test
@@ -97,7 +99,21 @@ class EventQueryCacheTest {
         service.findEvents(search("Concert"));
         service.findEvents(search("Theatre"));
 
-        verify(repository, times(2)).findAll(any(Specification.class), any(Pageable.class));
+        verify(repository, times(2)).findBy(any(Specification.class), any());
+    }
+
+    @Test
+    void cacheKeyChangesAtParisMidnight() {
+        EventSearchRequest request = search("Concert");
+
+        service.findEvents(request);
+        clock.set(Instant.parse("2026-08-13T21:59:00Z")); // 23:59 Paris, same day
+        service.findEvents(request);
+        verify(repository, times(1)).findBy(any(Specification.class), any());
+
+        clock.set(Instant.parse("2026-08-13T22:01:00Z")); // 00:01 Paris, next day
+        service.findEvents(request);
+        verify(repository, times(2)).findBy(any(Specification.class), any());
     }
 
     @Test
@@ -118,7 +134,7 @@ class EventQueryCacheTest {
         cacheManager.getCache(CachingConfig.EVENTS).clear();
         service.findEvents(request);
 
-        verify(repository, times(2)).findAll(any(Specification.class), any(Pageable.class));
+        verify(repository, times(2)).findBy(any(Specification.class), any());
     }
 
     // --- fixtures ---------------------------------------------------------
@@ -133,8 +149,25 @@ class EventQueryCacheTest {
         return new EventEntity(id, "Event " + id, Instant.parse("2026-08-20T18:00:00Z"));
     }
 
+    static class MutableClock extends Clock {
+        private volatile Instant now = Instant.parse("2026-08-13T08:00:00Z");
+
+        void set(Instant instant) {
+            this.now = instant;
+        }
+
+        @Override public ZoneId getZone() { return ZoneId.of("Europe/Paris"); }
+        @Override public Clock withZone(ZoneId z) { return this; }
+        @Override public Instant instant() { return now; }
+    }
+
     @Configuration
     static class TestBeans {
+
+        @Bean
+        MutableClock clock() {
+            return new MutableClock();
+        }
 
         @Bean
         EventRepository repository() {

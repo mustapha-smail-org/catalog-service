@@ -44,7 +44,7 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-@SpringBootTest
+@SpringBootTest(properties = "spring.jpa.properties.hibernate.generate_statistics=true")
 @org.springframework.context.annotation.Import(EventQueryServiceTest.FixedClockConfig.class)
 @Testcontainers(disabledWithoutDocker = true)
 class EventQueryServiceTest {
@@ -54,9 +54,27 @@ class EventQueryServiceTest {
     static class FixedClockConfig {
         @Bean
         @Primary
-        Clock fixedClock() {
-            return Clock.fixed(Instant.parse("2026-08-13T08:00:00Z"), ZoneId.of("Europe/Paris"));
+        MutableClock testClock() {
+            return new MutableClock(Instant.parse("2026-08-13T08:00:00Z"), ZoneId.of("Europe/Paris"));
         }
+    }
+
+    static class MutableClock extends Clock {
+        private volatile Instant now;
+        private final ZoneId zone;
+
+        MutableClock(Instant now, ZoneId zone) {
+            this.now = now;
+            this.zone = zone;
+        }
+
+        void set(Instant instant) {
+            this.now = instant;
+        }
+
+        @Override public ZoneId getZone() { return zone; }
+        @Override public Clock withZone(ZoneId z) { return new MutableClock(now, z); }
+        @Override public Instant instant() { return now; }
     }
 
     @Container
@@ -98,8 +116,15 @@ class EventQueryServiceTest {
     @Autowired
     private org.springframework.cache.CacheManager cacheManager;
 
+    @Autowired
+    private MutableClock clock;
+
+    @Autowired
+    private jakarta.persistence.EntityManagerFactory entityManagerFactory;
+
     @BeforeEach
     void cleanDatabase() {
+        clock.set(Instant.parse("2026-08-13T08:00:00Z"));
         cacheManager.getCacheNames().forEach(n -> cacheManager.getCache(n).clear());
         eventRepository.deleteAll();
     }
@@ -396,6 +421,33 @@ class EventQueryServiceTest {
         eventRepository.saveAndFlush(endingAt("tonight", Instant.parse("2026-08-13T10:00:00Z"), Instant.parse("2026-08-13T21:59:00Z")));
 
         assertThat(idsOf(findAllNoFilter())).containsExactly("tonight");
+    }
+
+    @Test
+    void cacheKeyChangesAtParisMidnight() {
+        eventRepository.saveAndFlush(endingAt("tonight", Instant.parse("2026-08-13T10:00:00Z"), Instant.parse("2026-08-13T21:59:00Z")));
+
+        assertThat(idsOf(findAllNoFilter())).containsExactly("tonight");
+
+        // 00:30 Paris the next day, caches deliberately not cleared.
+        clock.set(Instant.parse("2026-08-13T22:30:00Z"));
+
+        assertThat(findAllNoFilter().items()).isEmpty();
+    }
+
+    @Test
+    void noCountQueryIssued() {
+        eventRepository.saveAndFlush(ranked("a", 1.0, Instant.parse("2026-09-01T10:00:00Z")));
+        eventRepository.saveAndFlush(ranked("b", 2.0, Instant.parse("2026-09-02T10:00:00Z")));
+        var stats = entityManagerFactory.unwrap(org.hibernate.SessionFactory.class).getStatistics();
+        stats.clear();
+
+        // A full lookahead page (limit + 1 rows) is what makes a Page query run its COUNT.
+        var page = eventQueryService.findEvents(
+                new EventSearchRequest(null, null, null, null, null, null, null, null, null, 1, null, null));
+        assertThat(page.items()).hasSize(1);
+
+        assertThat(stats.getQueries()).isNotEmpty().noneMatch(q -> q.toLowerCase().contains("count("));
     }
 
     @Test
