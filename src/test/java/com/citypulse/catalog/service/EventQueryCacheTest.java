@@ -195,12 +195,20 @@ class EventQueryCacheTest {
         }
 
         @Bean
+        EventOverrides overrides() {
+            EventOverrides overrides = mock(EventOverrides.class);
+            when(overrides.version()).thenReturn("v1");
+            return overrides;
+        }
+
+        @Bean
         EventQueryService eventQueryService(EventRepository repository,
                                             EventFacetRepository facetRepository,
                                             EventResponseMapper mapper,
                                             DateRangeResolver dateRangeResolver,
-                                            EventCursorCodec cursorCodec) {
-            return new EventQueryService(repository, facetRepository, mapper, dateRangeResolver, cursorCodec);
+                                            EventCursorCodec cursorCodec,
+                                            EventOverrides overrides) {
+            return new EventQueryService(repository, facetRepository, mapper, dateRangeResolver, cursorCodec, overrides);
         }
     }
 }

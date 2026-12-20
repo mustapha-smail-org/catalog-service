@@ -1,5 +1,6 @@
 package com.citypulse.catalog.enrichment;
 
+import com.citypulse.catalog.config.RuntimeConfigService;
 import com.citypulse.catalog.ops.JobRunRecorder;
 import com.openai.core.JsonField;
 import com.openai.core.JsonValue;
@@ -17,6 +18,8 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -35,12 +38,16 @@ class EnrichmentSchedulerTest {
     private final GeminiBudget budget = mock(GeminiBudget.class);
     private final JobRunRecorder recorder = mock(JobRunRecorder.class);
     private final Clock clock = mock(Clock.class);
+    private final RuntimeConfigService config = mock(RuntimeConfigService.class);
     private final List<Duration> sleeps = new ArrayList<>();
     private final EnrichmentScheduler scheduler = new EnrichmentScheduler(service, budget, recorder,
             new EnrichmentProperties(true, false, 10, 1, "m", 400, Duration.ofSeconds(6)),
-            clock, sleeps::add);
+            clock, sleeps::add, config, Duration.ofMinutes(5));
 
     EnrichmentSchedulerTest() {
+        when(config.getInt(anyString(), anyInt())).thenAnswer(call -> call.getArgument(1));
+        when(config.getBool(anyString(), anyBoolean())).thenAnswer(call -> call.getArgument(1));
+        when(config.getDuration(anyString(), any())).thenAnswer(call -> call.getArgument(1));
         when(clock.instant()).thenReturn(NOW);
         when(budget.remaining()).thenReturn(400);
         when(budget.nextReset()).thenReturn(RESET);
@@ -75,18 +82,18 @@ class EnrichmentSchedulerTest {
     @Test
     void cycleStopsAtBudget() {
         when(budget.remaining()).thenReturn(2);
-        when(service.enrichPending()).thenReturn(full());
+        when(service.enrichPending(10)).thenReturn(full());
 
         scheduler.run();
 
-        verify(service, times(2)).enrichPending();
+        verify(service, times(2)).enrichPending(10);
         assertThat(recordedCounts("PARTIAL")).isEqualTo(Map.of(
                 "tried", 20, "enriched", 18, "invalid", 2, "llm_calls", 2, "calls_left_today", 0));
     }
 
     @Test
     void waitsMinIntervalBetweenCalls() {
-        when(service.enrichPending()).thenReturn(full(), new EnrichmentBatchReport(3, 3, 0, 0, null));
+        when(service.enrichPending(10)).thenReturn(full(), new EnrichmentBatchReport(3, 3, 0, 0, null));
 
         scheduler.run();
 
@@ -98,32 +105,33 @@ class EnrichmentSchedulerTest {
     @Test
     void stopsCycleOn429WithoutRetry() {
         RateLimitException tooMany = rateLimit("per minute");
-        when(service.enrichPending()).thenReturn(new EnrichmentBatchReport(10, 0, 0, 10, tooMany));
+        when(service.enrichPending(10)).thenReturn(new EnrichmentBatchReport(10, 0, 0, 10, tooMany));
 
         scheduler.run();
 
-        verify(service, times(1)).enrichPending();
+        verify(service, times(1)).enrichPending(10);
         assertThat(sleeps).isEmpty();
         verify(recorder).record(eq("ENRICHMENT"), any(), any(), eq("PARTIAL"), anyMap(), eq(tooMany.toString()));
 
+        when(clock.instant()).thenReturn(NOW.plusSeconds(301));
         scheduler.run();
-        verify(service, times(2)).enrichPending();
+        verify(service, times(2)).enrichPending(10);
     }
 
     @Test
     void pausesUntilResetOnDailyExhaustion() {
-        when(service.enrichPending())
+        when(service.enrichPending(10))
                 .thenReturn(new EnrichmentBatchReport(10, 0, 0, 10, rateLimit("per day")));
 
         scheduler.run();
         scheduler.run();
 
-        verify(service, times(1)).enrichPending();
+        verify(service, times(1)).enrichPending(10);
         verify(recorder, times(1)).record(anyString(), any(), any(), anyString(), anyMap(), any());
 
         when(clock.instant()).thenReturn(RESET);
         scheduler.run();
-        verify(service, times(2)).enrichPending();
+        verify(service, times(2)).enrichPending(10);
     }
 
     @Test
@@ -132,7 +140,7 @@ class EnrichmentSchedulerTest {
 
         scheduler.run();
 
-        verify(service, never()).enrichPending();
+        verify(service, never()).enrichPending(10);
         verify(recorder, never()).record(any(), any(), any(), any(), any(), any());
     }
 
@@ -140,23 +148,58 @@ class EnrichmentSchedulerTest {
     void dryRunMakesOneCall() {
         EnrichmentScheduler dryRun = new EnrichmentScheduler(service, budget, recorder,
                 new EnrichmentProperties(true, true, 10, 1, "m", 400, Duration.ofSeconds(6)),
-                clock, sleeps::add);
-        when(service.enrichPending()).thenReturn(full());
+                clock, sleeps::add, config, Duration.ofMinutes(5));
+        when(service.enrichPending(10)).thenReturn(full());
 
         dryRun.run();
 
-        verify(service, times(1)).enrichPending();
+        verify(service, times(1)).enrichPending(10);
         assertThat(recordedCounts("SUCCESS")).containsEntry("llm_calls", 1);
     }
 
     @Test
     void stopsCycleAtPacificReset() {
         when(clock.instant()).thenReturn(NOW, NOW, RESET);
-        when(service.enrichPending()).thenReturn(full());
+        when(service.enrichPending(10)).thenReturn(full());
 
         scheduler.run();
 
-        verify(service, times(1)).enrichPending();
+        verify(service, times(1)).enrichPending(10);
         verify(recorder).record(eq("ENRICHMENT"), eq(NOW), eq(RESET), eq("PARTIAL"), anyMap(), any());
+    }
+
+    @Test
+    void softPausedSkipsCycle() {
+        when(config.getBool("enrichment.soft-paused", false)).thenReturn(true);
+
+        scheduler.run();
+
+        verify(budget, never()).remaining();
+        verify(service, never()).enrichPending(anyInt());
+        verify(recorder, never()).record(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void skipsTicksUntilConfiguredIntervalHasPassed() {
+        when(service.enrichPending(10)).thenReturn(new EnrichmentBatchReport(0, 0, 0, 0, null));
+
+        scheduler.run();
+        when(clock.instant()).thenReturn(NOW.plusSeconds(60));
+        scheduler.run();
+        verify(service, times(1)).enrichPending(10);
+
+        when(clock.instant()).thenReturn(NOW.plusSeconds(301));
+        scheduler.run();
+        verify(service, times(2)).enrichPending(10);
+    }
+
+    @Test
+    void runtimeBatchSizeIsUsedPerCycle() {
+        when(config.getInt("enrichment.batch-size", 10)).thenReturn(3);
+        when(service.enrichPending(3)).thenReturn(new EnrichmentBatchReport(2, 2, 0, 0, null));
+
+        scheduler.run();
+
+        verify(service).enrichPending(3);
     }
 }

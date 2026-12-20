@@ -55,12 +55,14 @@ class EventQueryServiceUnitTest {
     private DateRangeResolver dateRangeResolver;
     @Mock
     private EventCursorCodec cursorCodec;
+    @Mock
+    private EventOverrides overrides;
 
     private EventQueryService service;
 
     @BeforeEach
     void setUp() {
-        service = new EventQueryService(repository, facetRepository, mapper, dateRangeResolver, cursorCodec);
+        service = new EventQueryService(repository, facetRepository, mapper, dateRangeResolver, cursorCodec, overrides);
     }
 
     @Test

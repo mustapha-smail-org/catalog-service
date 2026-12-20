@@ -61,12 +61,12 @@ public class EventEnrichmentService {
         this.clock = clock;
     }
 
-    /** Enriches one batch with at most one model call. */
-    public EnrichmentBatchReport enrichPending() {
+    /** Enriches one batch of up to {@code batchSize} events with at most one model call. */
+    public EnrichmentBatchReport enrichPending(int batchSize) {
         Instant now = clock.instant();
         List<String> ids = eventRepository.findIdsNeedingEnrichment(
                 properties.promptVersion(), now, now.minus(Duration.ofHours(24)),
-                properties.batchSize());
+                batchSize);
 
         List<EnrichmentInput> inputs = ids.stream()
                 .map(store::loadInput)

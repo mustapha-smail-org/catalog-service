@@ -484,6 +484,138 @@ class EventQueryServiceTest {
         return filterableEvent(id, title, startDate, zipcode, categories, "gratuit");
     }
 
+    // --- admin overrides ----------------------------------------------------
+
+    @Autowired
+    private org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+    private EventSearchRequest all(com.citypulse.catalog.dto.request.EventSort sort, String category) {
+        return new EventSearchRequest(null, null, null, category, null, null, null, null, sort, 100, null, null);
+    }
+
+    private void override(String id, boolean hidden, Instant pinnedUntil) {
+        jdbc.update("""
+                INSERT INTO event_overrides (event_id, hidden, pinned_until, updated_at) VALUES (?, ?, ?, ?)
+                ON CONFLICT (event_id) DO UPDATE SET hidden = EXCLUDED.hidden, pinned_until = EXCLUDED.pinned_until,
+                    updated_at = EXCLUDED.updated_at
+                """, id, hidden, pinnedUntil == null ? null : java.sql.Timestamp.from(pinnedUntil),
+                java.sql.Timestamp.from(clock.instant()));
+        // The overrides version is cached for 30 s.
+        clock.set(clock.instant().plusSeconds(31));
+    }
+
+    private EventEntity ranked(String id, double rank) {
+        EventEntity event = filterableEvent(id, "Event " + id, Instant.parse("2026-09-10T18:00:00Z"),
+                "75001", Set.of("Concerts"));
+        event.setSlug(id + "-slug");
+        event.setAccessibility(new EventAccessibilityEmbeddable(true, false, false, null, null));
+        event.setRankScore(rank);
+        return eventRepository.saveAndFlush(event);
+    }
+
+    private List<String> titles(CursorPageResponse<EventSummaryResponse> page) {
+        return page.items().stream().map(EventSummaryResponse::title).toList();
+    }
+
+    @Test
+    void hiddenEventExcludedEverywhere() {
+        ranked("shown", 0.5);
+        ranked("hidden", 0.9);
+        EventSearchRequest request = all(null, null);
+        assertThat(titles(eventQueryService.findEvents(request))).contains("Event hidden");
+        assertThat(eventQueryService.findById("hidden")).isNotNull();
+
+        override("hidden", true, null);
+
+        assertThat(titles(eventQueryService.findEvents(request))).containsExactly("Event shown");
+        assertThat(eventQueryService.findMapEvents(request).items()).hasSize(1);
+        assertThat(eventQueryService.findFacets(request).categories())
+                .extracting(FacetCountResponse::count).containsExactly(1L);
+        assertThatThrownBy(() -> eventQueryService.findById("hidden"))
+                .isInstanceOf(com.citypulse.catalog.exception.EventNotFoundException.class);
+        assertThatThrownBy(() -> eventQueryService.findBySlug("hidden-slug"))
+                .isInstanceOf(com.citypulse.catalog.exception.EventNotFoundException.class);
+
+        override("hidden", false, null);
+        assertThat(titles(eventQueryService.findEvents(request))).contains("Event hidden");
+    }
+
+    @Test
+    void runtimeConfigIsSeeded() {
+        assertThat(jdbc.queryForList("SELECT key FROM admin_api.runtime_config", String.class))
+                .contains("enrichment.batch-size", "enrichment.daily-budget", "enrichment.interval",
+                        "enrichment.soft-paused");
+    }
+
+    @Test
+    void hiddenEventNotInSitemapFeed() {
+        ranked("shown", 0.5);
+        ranked("hidden", 0.9);
+        override("hidden", true, null);
+
+        // The sitemap pages through the plain list (limit 100, default sort).
+        assertThat(eventQueryService.findEvents(
+                new EventSearchRequest(null, null, null, null, null, null, null, null, null, 100, null, null))
+                .items()).extracting(EventSummaryResponse::slug).containsExactly("shown-slug");
+    }
+
+    @Test
+    void hiddenEventNotInRelated() {
+        ranked("shown", 0.5);
+        ranked("hidden", 0.9);
+        override("hidden", true, null);
+
+        assertThat(titles(eventQueryService.findEvents(
+                new EventSearchRequest(null, null, null, "Concerts", null, null, null, null, null, 4, null, null))))
+                .containsExactly("Event shown");
+    }
+
+    @Test
+    void pinnedEventLeadsRelevanceSort() {
+        ranked("top", 0.9);
+        ranked("mid", 0.5);
+        ranked("low", 0.1);
+        EventSearchRequest request = all(com.citypulse.catalog.dto.request.EventSort.RELEVANCE, null);
+        assertThat(titles(eventQueryService.findEvents(request)))
+                .containsExactly("Event top", "Event mid", "Event low");
+
+        override("low", false, clock.instant().plusSeconds(3600));
+
+        assertThat(titles(eventQueryService.findEvents(request)))
+                .containsExactly("Event low", "Event top", "Event mid");
+    }
+
+    @Test
+    void pinnedEventAppearsOnlyOnFirstRelevancePage() {
+        ranked("top", 0.9);
+        ranked("mid", 0.5);
+        ranked("low", 0.1);
+        override("low", false, clock.instant().plusSeconds(3600));
+
+        CursorPageResponse<EventSummaryResponse> first = eventQueryService.findEvents(new EventSearchRequest(
+                null, null, null, null, null, null, null, null,
+                com.citypulse.catalog.dto.request.EventSort.RELEVANCE, 1, null, null));
+        CursorPageResponse<EventSummaryResponse> second = eventQueryService.findEvents(new EventSearchRequest(
+                null, null, null, null, null, null, null, null,
+                com.citypulse.catalog.dto.request.EventSort.RELEVANCE, 1, first.nextCursor(), null));
+
+        assertThat(titles(first)).containsExactly("Event low", "Event top");
+        assertThat(titles(second)).containsExactly("Event mid");
+    }
+
+    @Test
+    void pinExpires() {
+        ranked("top", 0.9);
+        ranked("low", 0.1);
+        override("low", false, clock.instant().plusSeconds(3600));
+        EventSearchRequest request = all(com.citypulse.catalog.dto.request.EventSort.RELEVANCE, null);
+        assertThat(titles(eventQueryService.findEvents(request))).containsExactly("Event low", "Event top");
+
+        clock.set(clock.instant().plusSeconds(3600 + 60));
+
+        assertThat(titles(eventQueryService.findEvents(request))).containsExactly("Event top", "Event low");
+    }
+
     private EventEntity filterableEvent(
             String id,
             String title,
