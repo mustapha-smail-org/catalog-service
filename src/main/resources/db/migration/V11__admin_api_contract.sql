@@ -106,7 +106,9 @@ SELECT e.id,
        COALESCE(a.failures, 0)                                              AS enrichment_failures,
        COALESCE(ov.hidden, false)                                           AS hidden,
        ov.pinned_until,
-       ov.note                                                              AS override_note
+       ov.note                                                              AS override_note,
+       en.norm_categories, en.mood_affinities, en.social_contexts, en.semantic_tags, en.energy_level,
+       en.environment_fallback, en.uniqueness_score, en.quality_score, en.rank_score, en.enrichment_version
 FROM public.events e
          LEFT JOIN public.event_enrichment en ON en.event_id = e.id
          LEFT JOIN ops.event_enrichment_attempts a ON a.event_id = e.id

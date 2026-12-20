@@ -146,6 +146,8 @@ class AdminApiContractTest {
 
         assertThat(adminString("SELECT hidden || '|' || (pinned_until IS NOT NULL) || '|' || enrichment_status || '|' || enrichment_failures"
                 + " FROM admin_api.events_v WHERE id = 'e1'")).isEqualTo("true|true|STALE|0");
+        assertThat(adminString("SELECT enrichment_version || '|' || cardinality(mood_affinities) FROM admin_api.events_v WHERE id = 'e1'"))
+                .isEqualTo("0|0");
         assertThat(adminString("SELECT status || '|' || (last_notified_at IS NOT NULL) || '|' || (muted_until IS NOT NULL)"
                 + " FROM admin_api.alert_state_v WHERE check_key = 'import'")).isEqualTo("red|true|true");
         assertThat(adminString("SELECT count(*) FROM admin_api.audit_log_v")).isEqualTo("5");
