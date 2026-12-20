@@ -135,4 +135,28 @@ class EnrichmentSchedulerTest {
         verify(service, never()).enrichPending();
         verify(recorder, never()).record(any(), any(), any(), any(), any(), any());
     }
+
+    @Test
+    void dryRunMakesOneCall() {
+        EnrichmentScheduler dryRun = new EnrichmentScheduler(service, budget, recorder,
+                new EnrichmentProperties(true, true, 10, 1, "m", 400, Duration.ofSeconds(6)),
+                clock, sleeps::add);
+        when(service.enrichPending()).thenReturn(full());
+
+        dryRun.run();
+
+        verify(service, times(1)).enrichPending();
+        assertThat(recordedCounts("SUCCESS")).containsEntry("llm_calls", 1);
+    }
+
+    @Test
+    void stopsCycleAtPacificReset() {
+        when(clock.instant()).thenReturn(NOW, NOW, RESET);
+        when(service.enrichPending()).thenReturn(full());
+
+        scheduler.run();
+
+        verify(service, times(1)).enrichPending();
+        verify(recorder).record(eq("ENRICHMENT"), eq(NOW), eq(RESET), eq("PARTIAL"), anyMap(), any());
+    }
 }

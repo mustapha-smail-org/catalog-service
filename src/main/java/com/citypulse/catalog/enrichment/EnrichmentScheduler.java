@@ -68,6 +68,7 @@ public class EnrichmentScheduler {
         }
 
         Instant started = clock.instant();
+        Instant reset = budget.nextReset();
         int tried = 0;
         int enriched = 0;
         int invalid = 0;
@@ -82,6 +83,11 @@ public class EnrichmentScheduler {
                 }
                 if (calls > 0) {
                     sleeper.sleep(properties.minCallInterval());
+                    // New Pacific day: this row is keyed on started_at, so stop and let the next cycle count afresh.
+                    if (!clock.instant().isBefore(reset)) {
+                        status = "PARTIAL";
+                        break;
+                    }
                 }
                 EnrichmentBatchReport report = service.enrichPending();
                 if (report.called()) {
@@ -100,7 +106,8 @@ public class EnrichmentScheduler {
                     }
                     break;
                 }
-                if (!report.called() || report.selected() < properties.batchSize()) {
+                // Dry run saves nothing, so the next batch would be the same events again.
+                if (!report.called() || report.selected() < properties.batchSize() || properties.dryRun()) {
                     break;
                 }
             }
