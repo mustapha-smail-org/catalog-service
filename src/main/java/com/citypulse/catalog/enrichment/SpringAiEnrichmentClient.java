@@ -13,7 +13,7 @@ import java.util.List;
  *
  * <p>Wires only when {@code app.enrichment.enabled=true}; a deploy that turns
  * enrichment on must also set {@code spring.ai.model.chat=openai} and
- * {@code OPENAI_API_KEY} so the {@link ChatClient.Builder} is present.
+ * {@code GEMINI_API_KEY} so the {@link ChatClient.Builder} is present.
  */
 @Component
 @ConditionalOnProperty(name = "app.enrichment.enabled", havingValue = "true")
