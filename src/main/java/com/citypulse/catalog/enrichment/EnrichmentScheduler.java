@@ -86,15 +86,14 @@ public class EnrichmentScheduler {
         }
         int left = budget.remaining();
         if (left <= 0) {
-            pausedUntil = budget.nextReset();
-            log.info("Enrichment budget spent, paused until {}", pausedUntil);
+            log.info("Enrichment budget spent, skipping cycle");
             return;
         }
 
         Instant started = clock.instant();
         lastCycleStart = started;
         int batchSize = config.getInt("enrichment.batch-size", properties.batchSize());
-        if (batchSize <= 0) {
+        if (batchSize <= 0 || batchSize > 50) {
             batchSize = properties.batchSize();
         }
         Instant reset = budget.nextReset();

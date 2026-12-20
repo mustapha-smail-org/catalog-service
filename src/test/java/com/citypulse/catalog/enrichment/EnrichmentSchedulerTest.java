@@ -142,6 +142,12 @@ class EnrichmentSchedulerTest {
 
         verify(service, never()).enrichPending(10);
         verify(recorder, never()).record(any(), any(), any(), any(), any(), any());
+
+        // A raised budget takes effect on the next tick, not at the Pacific reset.
+        when(budget.remaining()).thenReturn(5);
+        when(service.enrichPending(10)).thenReturn(new EnrichmentBatchReport(2, 2, 0, 0, null));
+        scheduler.run();
+        verify(service).enrichPending(10);
     }
 
     @Test
@@ -201,5 +207,15 @@ class EnrichmentSchedulerTest {
         scheduler.run();
 
         verify(service).enrichPending(3);
+    }
+
+    @Test
+    void oversizedBatchSizeFallsBackToDefault() {
+        when(config.getInt("enrichment.batch-size", 10)).thenReturn(5000);
+        when(service.enrichPending(10)).thenReturn(new EnrichmentBatchReport(2, 2, 0, 0, null));
+
+        scheduler.run();
+
+        verify(service).enrichPending(10);
     }
 }

@@ -119,7 +119,7 @@ public class EventQueryService {
         List<EventEntity> pinned = List.of();
         if (sort == EventSort.RELEVANCE) {
             if (criteria.cursor() == null) {
-                pinned = eventRepository.findBy(specification.and(overrides.pinnedNow()), q -> q.sortBy(order).all());
+                pinned = eventRepository.findBy(specification.and(overrides.pinnedNow()), q -> q.sortBy(order).limit(limit).all());
             }
             specification = specification.and(overrides.notPinnedNow());
         }
