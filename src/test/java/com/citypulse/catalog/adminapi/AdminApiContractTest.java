@@ -33,10 +33,15 @@ class AdminApiContractTest {
             .withUsername("citypulse")
             .withPassword("citypulse");
 
+    private static String seededSettings;
+
     @BeforeAll
     static void migrateAndCreateRole() throws Exception {
         Flyway.configure().dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
                 .load().migrate();
+        // Read now: clean() truncates the seed before each test.
+        seededSettings = ownerString("SELECT string_agg(key || '=' || type || ':' || value, ',' ORDER BY key)"
+                + " FROM admin_api.runtime_config WHERE key LIKE 'admin.%'");
         if (Files.exists(ROLE_SCRIPT)) {
             POSTGRES.copyFileToContainer(MountableFile.forHostPath(ROLE_SCRIPT), "/tmp/create-admin-role.sql");
             var result = POSTGRES.execInContainer("psql", "-v", "ON_ERROR_STOP=1",
@@ -105,6 +110,26 @@ class AdminApiContractTest {
 
         assertThat(adminString("SELECT value FROM admin_api.runtime_config_v WHERE key = 'enrichment.daily-budget'"))
                 .isEqualTo("2147483647");
+    }
+
+    @Test
+    void adminCanSaveItsJsonSettings() throws SQLException {
+        assertThat(seededSettings).isEqualTo("admin.checks=STRING:{},admin.notifications=STRING:{},admin.sessions-valid-after=STRING:0");
+        ownerExec("INSERT INTO admin_api.runtime_config (key, value, type) VALUES ('admin.checks', '{}', 'STRING')");
+
+        adminExec("SELECT admin_api.set_runtime_config('admin.checks', '{\"confirm\":3}', 'alice')");
+
+        assertThat(adminString("SELECT value::jsonb ->> 'confirm' FROM admin_api.runtime_config_v WHERE key = 'admin.checks'"))
+                .isEqualTo("3");
+    }
+
+    @Test
+    void adminReadsEventPhotoAndCredit() throws SQLException {
+        insertEvent("p1", "now() + interval '1 day'", "now() + interval '1 day 2 hours'");
+        ownerExec("UPDATE events SET image_url = 'https://cdn.paris.fr/a.jpg', image_credit = 'Mairie' WHERE id = 'p1'");
+
+        assertThat(adminString("SELECT image_url || '|' || image_credit || '|' || has_image FROM admin_api.events_v WHERE id = 'p1'"))
+                .isEqualTo("https://cdn.paris.fr/a.jpg|Mairie|true");
     }
 
     @Test
